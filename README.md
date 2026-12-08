@@ -1,6 +1,6 @@
 # Kbot Provider for Magpie
 
-把 Kbot 网页服务接入 Magpie 的 provider 插件。运行期纯 HTTP，不启动浏览器。
+把 Kbot 网页服务接入 Magpie 的 provider 插件
 
 ## 功能
 
