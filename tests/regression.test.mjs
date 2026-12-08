@@ -1,0 +1,83 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+
+import { isAuthFailure, parseErrorPayload, wgOf, listModels } from "../src/harness.mjs"
+import { evaluateActivity, todayClaimEvidence } from "../src/activity.mjs"
+import { signatureText, signRequest, uopSignatureText } from "../src/signer.mjs"
+import { KbotPlugin } from "../index.mjs"
+
+test("BUG-1: 真实鉴权文案被识别为失效（原版正则只认签名验证失败/need login）", () => {
+  assert.equal(isAuthFailure("Bad Parameter: [鉴权失败，缺失utdid]"), true)
+  assert.equal(isAuthFailure("签名验证失败"), true)
+  assert.equal(isAuthFailure("need login"), true)
+  assert.equal(isAuthFailure("登录态已过期"), true)
+  // 网络层错误绝不能误判为登录失效
+  assert.equal(isAuthFailure("fetch failed: ECONNREFUSED 127.0.0.1:7897"), false)
+  assert.equal(isAuthFailure("proxyconnect tcp: dial tcp 127.0.0.1:7897"), false)
+  assert.equal(isAuthFailure("The operation was aborted"), false)
+})
+
+test("BUG-1: 上游错误 JSON 解析出 401 + signIn=expired", () => {
+  const err = parseErrorPayload(JSON.stringify({ errorCode: "10001", errorMsg: "鉴权失败，缺失utdid", success: false }))
+  assert.ok(err)
+  assert.equal(err.status, 401)
+  assert.equal(err.signIn, "expired")
+})
+
+test("BUG-1: 非鉴权业务错误不标 expired", () => {
+  const err = parseErrorPayload(JSON.stringify({ errorCode: "400", errorMsg: "Bad Parameter: [非法biz]" }))
+  assert.ok(err)
+  assert.notEqual(err.status, 401)
+  assert.equal(err.signIn, undefined)
+})
+
+test("BUG-2: wgOf 优先使用本机导入的真实 wg 三元组，不被逆向算法覆盖", () => {
+  const imported = { serviceTicket: "sta123", userId: "42", nickname: "n", kpsWg: "REAL_KPS", signWg: "REAL_SIGN", vcode: "REAL_VCODE" }
+  assert.deepEqual(wgOf(imported), { kpsWg: "REAL_KPS", signWg: "REAL_SIGN", vcode: "REAL_VCODE" })
+})
+
+test("BUG-2: 扫码凭据无 wg 时才现算，且三字段齐全", () => {
+  const scanned = { serviceTicket: "sta123", userId: "42", nickname: "n" }
+  const wg = wgOf(scanned)
+  assert.ok(wg.kpsWg && wg.signWg && wg.vcode)
+  assert.notEqual(wg.kpsWg, "")
+})
+
+test("BUG-4: 活动状态只认实证——空响应报 manual，绝不谎报 done", () => {
+  const r = evaluateActivity({ current_credits: "1931", gifted_credits: "1931", next_grant_at: 1798848000000 })
+  assert.equal(r.status, "manual")
+  assert.equal(r.credit, 0)
+  assert.match(r.message, /手动领取/)
+  assert.match(r.message, /不虚报/)
+})
+
+test("BUG-4: 流水里有今日入账才报 done（Asia/Shanghai 自然日）", () => {
+  const now = Date.parse("2026-12-08T12:00:00+08:00")
+  const data = { current_credits: "2000", transactions: [
+    { occurredTime: "2026-12-08T09:00:00+08:00", title: "每日登录赠送", pointDelta: 100, entryType: "GRANT" },
+  ] }
+  assert.equal(todayClaimEvidence(data, now)?.credit, 100)
+  assert.equal(evaluateActivity(data, now).status, "done")
+})
+
+test("BUG-4: 昨天的入账不算今天", () => {
+  const now = Date.parse("2026-12-08T12:00:00+08:00")
+  const data = { transactions: [{ occurredTime: "2026-12-07T09:00:00+08:00", title: "每日登录赠送", pointDelta: 100 }] }
+  assert.equal(todayClaimEvidence(data, now), null)
+  assert.equal(evaluateActivity(data, now).status, "manual")
+})
+
+test("签名文本拼接顺序稳定（x-ai-sign 链路有向量回归）", () => {
+  const text = signatureText({ method: "POST", path: "/harness/chat/completions", ut: "u1", bizId: "ai_browser", reqId: "r1", bodyText: "{}" })
+  assert.equal(text, "POST:/harness/chat/completions:u1:ai_browser:r1:{}")
+  const req = signRequest({ method: "GET", path: "/harness/models", ut: "u1", bizId: "ai_browser", reqId: "r1", timestamp: 1700000000000 })
+  assert.equal(req.sign.slice(0, 4), "3714")
+  assert.equal(req.timestamp, "1700000000000")
+})
+
+test("插件导出 checkin 活动钩子", async () => {
+  const plugin = await KbotPlugin()
+  assert.equal(typeof plugin.auth.checkin, "function")
+  const r = await plugin.auth.checkin(async () => ({ key: "" }))
+  assert.equal(r.status, "inactive")
+})
