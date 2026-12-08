@@ -5,6 +5,7 @@ import { isAuthFailure, parseErrorPayload, wgOf, listModels } from "../src/harne
 import { evaluateActivity, todayClaimEvidence } from "../src/activity.mjs"
 import { signatureText, signRequest, uopSignatureText } from "../src/signer.mjs"
 import { KbotPlugin } from "../index.mjs"
+import { jsonCompletion, encodeUsageChunk } from "../src/protocol.mjs"
 
 test("BUG-1: 真实鉴权文案被识别为失效（原版正则只认签名验证失败/need login）", () => {
   assert.equal(isAuthFailure("Bad Parameter: [鉴权失败，缺失utdid]"), true)
@@ -73,6 +74,28 @@ test("签名文本拼接顺序稳定（x-ai-sign 链路有向量回归）", () =
   const req = signRequest({ method: "GET", path: "/harness/models", ut: "u1", bizId: "ai_browser", reqId: "r1", timestamp: 1700000000000 })
   assert.equal(req.sign.slice(0, 4), "3714")
   assert.equal(req.timestamp, "1700000000000")
+})
+
+test("BUG-5: 非流式回包使用上游真实 usage，不再写死 0", () => {
+  const usage = { prompt_tokens: 230, completion_tokens: 1, total_tokens: 231, prompt_tokens_details: { cached_tokens: 0 } }
+  const r = jsonCompletion("id", "m", "pong", usage)
+  assert.equal(r.usage.prompt_tokens, 230)
+  assert.equal(r.usage.completion_tokens, 1)
+  assert.equal(r.usage.total_tokens, 231)
+  assert.deepEqual(r.usage.prompt_tokens_details, { cached_tokens: 0 })
+})
+
+test("BUG-5: usage 缺失时才回退 0", () => {
+  const r = jsonCompletion("id", "m", "pong", undefined)
+  assert.deepEqual({ p: r.usage.prompt_tokens, c: r.usage.completion_tokens, t: r.usage.total_tokens }, { p: 0, c: 0, t: 0 })
+})
+
+test("BUG-5: 流式输出带 usage chunk（choices 为空、带真实 token）", () => {
+  const chunk = encodeUsageChunk("id", "m", { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 })
+  const payload = JSON.parse(chunk.replace(/^data:\s*/, "").trim())
+  assert.deepEqual(payload.choices, [])
+  assert.equal(payload.usage.prompt_tokens, 10)
+  assert.equal(payload.usage.total_tokens, 12)
 })
 
 test("插件导出 checkin 活动钩子", async () => {

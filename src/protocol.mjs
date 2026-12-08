@@ -23,15 +23,42 @@ export function encodeDone() {
   return "data: [DONE]\n\n"
 }
 
-export function jsonCompletion(id, model, text) {
+export function jsonCompletion(id, model, text, usage) {
   return {
     id,
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model,
     choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
-    usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+    // 上游 SSE 最后一帧带真实 usage；缺失时才回退 0，不再无条件写死。
+    usage: normalizeUsage(usage),
   }
+}
+
+export function normalizeUsage(usage) {
+  const u = usage && typeof usage === "object" ? usage : {}
+  const pt = Number(u.prompt_tokens) || 0
+  const ct = Number(u.completion_tokens) || 0
+  const tt = Number(u.total_tokens) || pt + ct
+  return {
+    prompt_tokens: pt,
+    completion_tokens: ct,
+    total_tokens: tt,
+    ...(u.prompt_tokens_details ? { prompt_tokens_details: u.prompt_tokens_details } : {}),
+    ...(u.completion_tokens_details ? { completion_tokens_details: u.completion_tokens_details } : {}),
+  }
+}
+
+export function encodeUsageChunk(id, model, usage) {
+  const payload = {
+    id,
+    object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [],
+    usage: normalizeUsage(usage),
+  }
+  return `data: ${JSON.stringify(payload)}\n\n`
 }
 
 export function newCompletionId() {

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { readAccount } from "./src/account.mjs"
 import { chat, consumeChatStream, listModels, openChatStream, readUsage } from "./src/harness.mjs"
 import { checkinStatus } from "./src/activity.mjs"
-import { encodeChunk, encodeDone, errorResponse, jsonCompletion, newCompletionId, sseHeaders } from "./src/protocol.mjs"
+import { encodeChunk, encodeDone, encodeUsageChunk, errorResponse, jsonCompletion, newCompletionId, sseHeaders } from "./src/protocol.mjs"
 import { basicInfoByTicket, newUtdId } from "./src/uop.mjs"
 import { wsgEncrypt } from "./src/wsg.mjs"
 
@@ -304,13 +304,13 @@ export async function KbotPlugin() {
             if (body.stream === false) {
               let text = ""
               try {
-                await chat(credential, {
+                const { usage } = await chat(credential, {
                   model: requested.model,
                   messages,
                   extra: body.max_tokens || body.max_completion_tokens ? { max_completion_tokens: body.max_tokens || body.max_completion_tokens } : {},
                   onDelta: (delta) => { text += delta },
                 })
-                return new Response(JSON.stringify(jsonCompletion(completionId, body.model, text)), {
+                return new Response(JSON.stringify(jsonCompletion(completionId, body.model, text, usage)), {
                   status: 200,
                   headers: { "content-type": "application/json; charset=utf-8" },
                 })
@@ -343,11 +343,13 @@ export async function KbotPlugin() {
                 const push = (value) => controller.enqueue(encoder.encode(value))
                 try {
                   push(encodeChunk(completionId, body.model, { delta: { role: "assistant" } }))
-                  await consumeChatStream(upstream, {
+                  const { usage } = await consumeChatStream(upstream, {
                     signal: abortController.signal,
                     onDelta: (delta) => push(encodeChunk(completionId, body.model, { delta: { content: delta } })),
                   })
                   push(encodeChunk(completionId, body.model, { finishReason: "stop" }))
+                  // 透传上游真实 token 用量，宿主/账本不再记为 0。
+                  if (usage) push(encodeUsageChunk(completionId, body.model, usage))
                   push(encodeDone())
                 } catch (error) {
                   // 流已开始，无法改状态码；用 SSE 错误帧明确告知，而不是伪装成正文。

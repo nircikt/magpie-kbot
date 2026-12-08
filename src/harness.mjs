@@ -156,16 +156,29 @@ export async function listModels(account) {
  * 关键点——鉴权/签名/业务错误必须在构造 Response 之前抛出，
  * 否则流式 loader 一旦返回 200 就只能把错误当正文吞掉（BUG：上游错误被伪装成模型回复）。
  */
-export async function openChatStream(account, { model, messages, extra = {}, signal } = {}) {
+export async function openChatStream(account, { model, messages, extra = {}, signal, timeoutMs } = {}) {
   const { requestId, body } = chatRequestBody({ model, messages, stream: true, extra })
   const bodyText = JSON.stringify(body)
   const request = signRequest({ method: "POST", path: HARNESS_CHAT_PATH, ut: account.utdId, bizId: BIZ_ID, reqId: requestId, bodyText })
-  const response = await fetch(`${HARNESS_ORIGIN}${HARNESS_CHAT_PATH}?${accountQuery(account, requestId)}`, {
+  // 首字节超时：上游挂起不能无限等。用 Promise.race 而非 AbortSignal.timeout，
+  // 因为 magpie 宿主传入的 fetchImpl 会吞 signal（KNOWN_ISSUES 陷阱 #91）。
+  const budget = Number(timeoutMs) > 0 ? Number(timeoutMs) : 45_000
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(`上游首字节超时（${budget}ms）`), { status: 504 })), budget)
+  })
+  const fetchPromise = fetch(`${HARNESS_ORIGIN}${HARNESS_CHAT_PATH}?${accountQuery(account, requestId)}`, {
     method: "POST",
     headers: signedHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "text/event-stream" }),
     body: bodyText,
     signal,
   })
+  let response
+  try {
+    response = await Promise.race([fetchPromise, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
   if (!response.ok) {
     const text = await response.text().catch(() => "")
     const err = parseErrorPayload(text) || new Error(`请求失败 HTTP ${response.status}：${text.slice(0, 200)}`)
