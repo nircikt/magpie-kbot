@@ -1,5 +1,17 @@
 # 更新记录
 
+## 1.2.1
+
+第三轮自检：核对 `usage` 契约 §P1.2 ⑤ / §P4.3 与错误分类，全部由真实额度响应驱动。
+
+**功能 / 契约**
+- **额度窗口修正**：上游实测返回 `five_hours` / `week` / `month` 三个窗口，各自带 `used`/`limit`/`remaining`/`reset_at`。此前丢掉 `month`、丢掉 `resetsAt`、并用 `100 - remaining_percentage` 反算 used（两位小数会失真）。现三窗口原样上报，`used` 用厂商原始值、`resetsAt` 透传重置时间；厂商没报 `used` 时省略字段而非填 0（契约 §P4.3：0=已用尽，会被路由当空账号）。
+- **签到 `until` 语义修正**：`next_grant_at` 实测是「月度积分发放」（2027-01-02），不是每日签到日切。签到冷却的 `until` 改用北京时间次日 00:00，避免宿主误判「今天不能签到」。
+- **余额不足全路径标记**：`parseErrorPayload` 此前只在 HTTP 429 分支识别余额不足；200 错误体/400/SSE 帧里的「余额不足/积分不足/quota exceeded」未标 `insufficient`，宿主会对该账号指数重试导致 30–50s 挂死。现在错误体解析与 SSE 帧错误路径统一标记。
+
+**文档**
+- 修正 `src/activity.mjs` 文件头遗留的旧契约注释（`status`/`manual`），与 `outcome` 实现对齐。
+
 ## 1.2.0
 
 第二轮深度自检的修复批次：全部结论都有上游实测对照（`enable_thinking` 探针、`content` 数组探针、契约 §P1.2 核对）。

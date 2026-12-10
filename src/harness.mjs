@@ -136,20 +136,20 @@ function chatRequestBody({ model, messages, stream, extra, sessionId }) {
 export function parseErrorPayload(text) {
   try {
     const json = JSON.parse(text)
-    if (json.errorCode || json.errorMsg) {
-      const message = json.errorMsg || `上游错误 ${json.errorCode}`
-      const error = new Error(isAuthFailure(message) ? `${message}；请在插件里重新登录` : message)
-      if (isAuthFailure(`${json.errorCode || ""} ${message}`)) {
-        error.status = 401
-        error.signIn = "expired"
-      }
-      return error
+    let message = ""
+    if (json.errorCode || json.errorMsg) message = json.errorMsg || `上游错误 ${json.errorCode}`
+    else if (json.msg && json.success === false) message = json.msg
+    else if (json.error?.message) message = json.error.message
+    if (!message) return null
+    const error = new Error(isAuthFailure(message) ? `${message}；请在插件里重新登录` : message)
+    if (isAuthFailure(`${json.errorCode || ""} ${message}`)) {
+      error.status = 401
+      error.signIn = "expired"
     }
-    if (json.msg && json.success === false) {
-      const error = new Error(json.msg)
-      if (isAuthFailure(json.msg)) { error.status = 401; error.signIn = "expired" }
-      return error
-    }
+    // 余额/额度不足不止出现在 HTTP 429：200 错误体、400、SSE 帧里也会出现。
+    // 必须在这里就标 insufficient，上层才不会对该账号指数重试（契约 §A3，避免 30–50s 挂死）。
+    if (isInsufficient(message)) error.insufficient = true
+    return error
   } catch {}
   return null
 }
@@ -287,6 +287,7 @@ export async function consumeChatStream(response, { onFrame, onDelta, signal, id
           const msg = frame.errorMsg || frame.error?.message || `上游错误 ${frame.errorCode}`
           const err = new Error(msg)
           if (isAuthFailure(msg)) { err.status = 401; err.signIn = "expired" }
+          if (isInsufficient(msg)) err.insufficient = true
           throw err
         }
         if (frame.usage) usage = frame.usage

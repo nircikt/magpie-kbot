@@ -137,34 +137,48 @@ function modelMap(models) {
 
 function quotaWindows(data) {
   const windows = []
-  const total = Number(data.monthly_credits || 0)
-  const remaining = Number(data.current_credits || 0)
-  if (total > 0) {
-    const used = Math.max(0, total - remaining)
-    windows.push({
-      name: "额度",
-      amount: used,
-      limit: total,
-      used: Math.round((used / total) * 10000) / 100,
+  // 三个窗口上游都给了 used/remaining/limit/reset_at（实测），原样上报，不要自己重算：
+  // used 是厂商权威值，remaining_percentage 只有两位小数，反算会失真。
+  for (const [key, label] of [["five_hours", "5 小时"], ["week", "7 天"], ["month", "月"]]) {
+    const window = data?.[key]
+    if (!window || window.available === false) continue
+    const limit = Number(window.limit)
+    const used = Number(window.used)
+    const remaining = Number(window.remaining)
+    const resetAt = Number(window.reset_at)
+    if (!Number.isFinite(used) && !Number.isFinite(remaining)) continue
+    const row = {
+      name: `${label}额度`,
+      ...(Number.isFinite(used) ? { amount: used } : {}),
+      ...(Number.isFinite(limit) ? { limit } : {}),
+      // 契约 §P4.3：厂商报了 used 必须原样给；没报就省略让宿主转 null，绝不填 0（0=已用尽）。
+      ...(Number.isFinite(used) && Number.isFinite(limit) && limit > 0
+        ? { used: Math.round((used / limit) * 10000) / 100 }
+        : {}),
+      ...(Number.isFinite(resetAt) ? { resetsAt: resetAt } : {}),
       unit: "额度",
-      display: `剩余 ${remaining} / ${total.toLocaleString("zh-CN")}`,
-    })
+      display: Number.isFinite(remaining)
+        ? `剩余 ${remaining}${Number.isFinite(limit) ? ` / ${limit.toLocaleString("zh-CN")}` : ""}`
+        : Number.isFinite(used) ? `已用 ${used}` : "未知",
+    }
+    windows.push(row)
   }
-  for (const [key, label] of [["five_hours", "5 小时限额"], ["week", "7 天限额"]]) {
-    const window = data[key]
-    if (!window) continue
-    const percent = Number(window.remaining_percentage)
-    const limit = Number(window.limit || 0)
-    const remainingCount = Number(window.remaining || 0)
-    const usedCount = limit > 0 ? Math.max(0, limit - remainingCount) : 0
-    const used = Number.isFinite(percent) ? Math.max(0, Math.round((100 - percent) * 100) / 100) : 0
-    windows.push({
-      ...(limit > 0 ? { amount: usedCount, limit } : {}),
-      name: label,
-      used,
-      unit: "额度",
-      display: Number.isFinite(percent) ? `剩余 ${percent}%` : `剩余 ${window.remaining}`,
-    })
+  // 没有窗口数据时才退回总额推算，仍遵守「不填 0」铁律。
+  if (!windows.length) {
+    const total = Number(data?.monthly_credits)
+    const remaining = Number(data?.current_credits)
+    if (Number.isFinite(total) && total > 0 && Number.isFinite(remaining)) {
+      const used = Math.max(0, total - remaining)
+      windows.push({
+        name: "额度",
+        amount: used,
+        limit: total,
+        used: Math.round((used / total) * 10000) / 100,
+        unit: "额度",
+        display: `剩余 ${remaining} / ${total.toLocaleString("zh-CN")}`,
+        ...(Number.isFinite(Number(data?.next_grant_at)) ? { resetsAt: Number(data.next_grant_at) } : {}),
+      })
+    }
   }
   return windows
 }

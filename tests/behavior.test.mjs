@@ -194,6 +194,78 @@ test("活动判定认数字时间戳（毫秒与秒）", async () => {
   }
 })
 
+test("余额不足在任何响应形态都标 insufficient，阻止宿主指数重试", async () => {
+  const { parseErrorPayload } = await import("../src/harness.mjs")
+  const shapes = [
+    { msg: "余额不足", success: false },
+    { errorCode: 402, errorMsg: "积分不足，请充值" },
+    { error: { message: "quota exceeded" } },
+  ]
+  for (const shape of shapes) {
+    const err = parseErrorPayload(JSON.stringify(shape))
+    assert.equal(err?.insufficient, true, `${JSON.stringify(shape)} 未标 insufficient`)
+  }
+  // 鉴权失败不能被误标成余额不足
+  const authErr = parseErrorPayload(JSON.stringify({ errorCode: 401, errorMsg: "签名验证失败" }))
+  assert.equal(authErr.signIn, "expired")
+  assert.equal(authErr.insufficient, undefined)
+})
+
+test("额度窗口：三窗口原样上报 used/limit/resetsAt，不重算不填 0", async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/1/right/credit/usage")) {
+      return new Response(JSON.stringify({ code: 0, data: {
+        member_type: "NORMAL", member_name: "免费用户",
+        current_credits: "1822.41", monthly_credits: "2000", next_grant_at: 1798848000000,
+        five_hours: { limit: "540", remaining: "437.57", used: "102.43", remaining_percentage: "81.03", reset_at: 1796928555480, available: true },
+        week: { limit: "1200", remaining: "1022.41", used: "177.59", remaining_percentage: "85.20", reset_at: 1797219143925, available: true },
+        month: { limit: "2000", remaining: "1822.41", used: "177.59", remaining_percentage: "91.12", reset_at: 1798848000000, available: true },
+      } }), { status: 200 })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const result = await plugin.auth.usage(async () => AUTH)
+    assert.equal(result.windows.length, 3, "5 小时/7 天/月三个窗口都要上报")
+    const five = result.windows.find((w) => w.name.includes("5 小时"))
+    // 厂商报的 used=102.43 / limit=540 → 18.97%；反算 100-81.03=18.97 恰好一致，这里验证用的是原始 used
+    assert.equal(five.amount, 102.43)
+    assert.equal(five.limit, 540)
+    assert.equal(five.used, 18.97)
+    assert.equal(five.resetsAt, 1796928555480, "重置时间必须透传，宿主才能显示倒计时")
+    const month = result.windows.find((w) => w.name.includes("月"))
+    assert.equal(month.resetsAt, 1798848000000)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("额度窗口缺 used 时省略字段，绝不填 0（0=已用尽会被路由当空账号）", async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/1/right/credit/usage")) {
+      return new Response(JSON.stringify({ code: 0, data: {
+        five_hours: { limit: "540", remaining: "500", reset_at: 1796928555480, available: true },
+      } }), { status: 200 })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const result = await plugin.auth.usage(async () => AUTH)
+    const five = result.windows[0]
+    assert.equal(five.used, undefined, "厂商没报 used 必须省略，不能填 0")
+    assert.equal(five.resetsAt, 1796928555480)
+    assert.match(five.display, /剩余/)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
 test("checkin 走契约字段 outcome（写 status 会被宿主改写成 failed）", async () => {
   await withFakeUpstream(async () => {
     const plugin = await KbotPlugin()
@@ -203,6 +275,9 @@ test("checkin 走契约字段 outcome（写 status 会被宿主改写成 failed�
     assert.equal(manual.status, undefined, "契约里没有 status 字段")
     assert.ok(["claimed", "done", "ineligible", "inactive", "captcha", "failed"].includes(manual.outcome))
     assert.equal(typeof manual.until, "number")
+    // until 必须是北京时间次日 00:00（签到日切，即 UTC 16:00），不是月度发放 1798848000000（2027-01-02）
+    assert.equal(manual.until % 86_400_000, 16 * 3600_000, "until 应是北京日切 UTC16:00")
+    assert.notEqual(manual.until, 1798848000000, "月度发放时间不能当签到 until")
     // 未登录
     const anonymous = await plugin.auth.checkin(async () => null)
     assert.equal(anonymous.outcome, "inactive")

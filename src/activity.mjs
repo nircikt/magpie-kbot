@@ -8,10 +8,13 @@ import { readCreditActivity } from "./harness.mjs"
  *  - 当前渠道没有公开的自动签到端点；因此默认返回 "manual" 引导用户去官网领取。
  *  - 若上游某天暴露了明确的"今日已领"字段或流水，本模块会优先采信，自动升级为 done。
  *
- * 返回形状：{ status, credit, message, detail }
- *  status ∈ "inactive" | "done" | "manual" | "unavailable"
+ * 契约 §P1.2 ⑥ 返回形状：{outcome, credit, message, until?, evidence?}。
+ *  outcome ∈ inactive | done | captcha | failed —— 全是契约枚举内的合法值，
+ *  自定义 status/manual 会被宿主改写成 failed。
+ *
+ *  注意：额度响应的 next_grant_at 是「月度积分发放」（实测 2027-01-02），
+ *  不是签到日切，不能当签到的 until。签到冷却用北京时间次日 00:00。
  */
-
 function beijingDay(ms) {
   // Asia/Shanghai 自然日 key（UTC+8，无夏令时），如 "2026-12-08"
   try {
@@ -26,6 +29,13 @@ function beijingDay(ms) {
 function num(value) {
   const n = Number(value)
   return Number.isFinite(n) ? n : 0
+}
+
+/** 北京时间次日 00:00 的 epoch ms —— 签到冷却的正确 until（不是月度发放时间）。 */
+function nextBeijingMidnight(now) {
+  const shanghai = now + 8 * 3600_000
+  const next = (Math.floor(shanghai / 86_400_000) + 1) * 86_400_000
+  return next - 8 * 3600_000
 }
 
 /**
@@ -94,16 +104,16 @@ export function evaluateActivity(data, now = Date.now()) {
       credit: evidence.credit,
       message: `今日已领取 ${evidence.credit} 积分（服务端流水实证：${evidence.source}）`,
       evidence,
-      until: nextGrantAt || undefined,
+      until: nextBeijingMidnight(now),
     })
   }
   // 本渠道没有公开签到端点、响应里也没有"今日已领"字段：如实报 captcha（需人工去官网领），
-  // 不把「活动存在」谎报成「已发放」。
+  // 不把「活动存在」谎报成「已发放」。until 用北京日切，不是月度发放时间。
   const nextText = nextGrantAt ? new Date(nextGrantAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "见官网"
   return verdict("captcha", {
     credit: 0,
-    message: `本通道无自动签到接口，未检测到今日入账。当前积分 ${credit}，下次发放 ${nextText}；请到官网手动领取。`,
-    until: nextGrantAt || undefined,
+    message: `本通道无自动签到接口，未检测到今日入账。当前积分 ${credit}，月度积分下次发放 ${nextText}；请到官网手动领取。`,
+    until: nextBeijingMidnight(now),
   })
 }
 
