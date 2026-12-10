@@ -13,6 +13,8 @@ const BIZ_ID = "ai_browser"
 const TTFB_MS = 45_000
 const IDLE_MS = 60_000
 const META_MS = 20_000
+// 非流式请求的整体上限：慢速滴流（每帧间隔小于空闲阈值）不会触发看门狗，只能靠总时长兜底。
+const TOTAL_MS = 600_000
 
 // 真实上游用这些文案表示登录态失效；命中后宿主应标 signIn:expired 让用户重登。
 // 网络层失败（超时/ECONNREFUSED/代理错）绝不在此列，避免误标（KNOWN_ISSUES 陷阱 #84/#85）。
@@ -227,34 +229,50 @@ export async function openChatStream(account, { model, messages, extra = {}, sig
  * - 空闲看门狗：首字节之后上游挂起会按 504 中断，不会永久占用连接（技能 C4）
  * 返回 { usage, finishReason, toolCalls, text }
  */
-export async function consumeChatStream(response, { onFrame, onDelta, signal, idleMs } = {}) {
+export async function consumeChatStream(response, { onFrame, onDelta, signal, idleMs, totalMs } = {}) {
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   const budget = Number(idleMs) > 0 ? Number(idleMs) : IDLE_MS
+  const total = Number(totalMs) > 0 ? Number(totalMs) : 0
+  const deadline = total ? Date.now() + total : 0
   let buffer = ""
   let usage = null
   let finishReason = null
   let text = ""
+  let reasoning = ""
   const toolCalls = new Map()
   let finished = false
+  // 上游读到 EOF 才算排干；提前 [DONE]/中止时必须 cancel，否则这条连接不会还给连接池。
+  let drained = false
 
   // 只由「收到真实数据帧」续期；keepalive/空行不续期，避免假活。
+  // 每次等待取 min(空闲预算, 总时长剩余)：慢速滴流既不会触发空闲看门狗，也要被总时长截断。
   const read = () => {
+    const remaining = deadline ? deadline - Date.now() : Infinity
+    if (remaining <= 0) {
+      reader.cancel().catch(() => {})
+      return Promise.reject(Object.assign(new Error(`上游总时长超时（${total}ms）`), { status: 504 }))
+    }
+    const wait = Math.min(budget, remaining)
     let timer
-    const idle = new Promise((_, reject) => {
+    const slow = new Promise((_, reject) => {
       timer = setTimeout(() => {
         reader.cancel().catch(() => {})
-        reject(Object.assign(new Error(`上游流空闲超时（${budget}ms）`), { status: 504 }))
-      }, budget)
+        const message = wait < budget ? `上游总时长超时（${total}ms）` : `上游流空闲超时（${budget}ms）`
+        reject(Object.assign(new Error(message), { status: 504 }))
+      }, wait)
     })
-    return Promise.race([reader.read(), idle]).finally(() => clearTimeout(timer))
+    return Promise.race([reader.read(), slow]).finally(() => clearTimeout(timer))
   }
 
   try {
     while (!finished) {
       if (signal?.aborted) break
+      if (deadline && Date.now() > deadline) {
+        throw Object.assign(new Error(`上游总时长超时（${total}ms）`), { status: 504 })
+      }
       const { done, value } = await read()
-      if (done) break
+      if (done) { drained = true; break }
       buffer += decoder.decode(value, { stream: true })
       let index
       while ((index = buffer.indexOf("\n")) >= 0) {
@@ -291,22 +309,30 @@ export async function consumeChatStream(response, { onFrame, onDelta, signal, id
           text += delta.content
           if (!onFrame) onDelta?.(delta.content)
         }
+        // 思维链单独累计：非流式响应靠它回 reasoning_content，不能被当作正文混进 content。
+        if (typeof delta.reasoning_content === "string" && delta.reasoning_content) reasoning += delta.reasoning_content
         onFrame?.(delta)
       }
     }
   } finally {
+    // 提前 [DONE]/中止/抛错时排空或作废底层 body，避免每条请求漏一条连接。
+    if (!drained) { try { await reader.cancel() } catch {} }
     try { reader.releaseLock() } catch {}
   }
   const assembled = toolCalls.size
     ? [...toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => call)
     : null
-  return { usage, finishReason, toolCalls: assembled, text }
+  return { usage, finishReason, toolCalls: assembled, text, reasoning }
 }
 
-/** 兼容旧调用方：一次性打开 + 消费。 */
+/** 兼容旧调用方：一次性打开 + 消费。非流式请求给总时长上限，防止慢速滴流把请求挂死。 */
 export async function chat(account, opts) {
   const response = await openChatStream(account, opts)
-  return consumeChatStream(response, { onDelta: opts.onDelta, idleMs: opts.idleMs })
+  return consumeChatStream(response, {
+    onDelta: opts.onDelta,
+    idleMs: opts.idleMs,
+    totalMs: opts.totalMs || TOTAL_MS,
+  })
 }
 
 /**

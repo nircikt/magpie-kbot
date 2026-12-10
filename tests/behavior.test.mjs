@@ -46,7 +46,15 @@ function withFakeUpstream(fn) {
       return new Response(sseBody(CHAT_FRAMES), { status: 200, headers: { "content-type": "text/event-stream" } })
     }
     if (url.includes("/1/right/credit/usage")) {
-      return new Response(JSON.stringify({ code: 0, data: { current_credits: 100, monthly_credits: 200 } }), { status: 200 })
+      // 真实链路：解密后是 {code, data} 信封，readUsage 取 data；data 本身是扁平字段（实测）。
+      return new Response(JSON.stringify({
+        code: 0,
+        data: {
+          member_type: "NORMAL", member_name: "免费用户",
+          current_credits: "100", gifted_credits: "100", paid_credits: "0", monthly_credits: "200",
+          next_grant_at: 1798848000000, stat_at: 1796914726418,
+        },
+      }), { status: 200 })
     }
     return new Response("{}", { status: 404 })
   }
@@ -133,4 +141,137 @@ test("jsonCompletion 带 tool_calls 时 finish_reason 为 tool_calls", () => {
   const body = jsonCompletion("id", "m", "", { prompt_tokens: 1 }, [{ id: "c", type: "function", function: { name: "f", arguments: "{}" } }])
   assert.equal(body.choices[0].finish_reason, "tool_calls")
   assert.equal(body.choices[0].message.content, null)
+})
+
+test("提前读到 [DONE] 会 cancel 底层 body，不漏连接", async () => {
+  let cancelled = false
+  let pushes = 0
+  const body = new ReadableStream({
+    pull(controller) {
+      if (pushes++ === 0) {
+        controller.enqueue(new TextEncoder().encode('data:{"choices":[{"delta":{"content":"hi"}}]}\n\n'))
+        return
+      }
+      controller.enqueue(new TextEncoder().encode("data:[DONE]\n\n"))
+    },
+    cancel() { cancelled = true },
+  })
+  const result = await consumeChatStream(new Response(body, { status: 200 }), {})
+  assert.equal(result.text, "hi")
+  assert.equal(cancelled, true, "提前结束后必须 cancel，否则连接不还池")
+})
+
+test("总时长超时截断慢速滴流（空闲看门狗抓不到）", async () => {
+  const body = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode('data:{"choices":[{"delta":{"content":"x"}}]}\n\n'))
+    },
+  })
+  await assert.rejects(
+    () => consumeChatStream(new Response(body, { status: 200 }), { idleMs: 10_000, totalMs: 120 }),
+    (error) => error.status === 504 && /总时长超时/.test(error.message),
+  )
+})
+
+test("客户端 cancel 后不再 enqueue 也不抛未捕获异常", async () => {
+  await withFakeUpstream(async () => {
+    const plugin = await KbotPlugin()
+    const loader = await plugin.auth.loader(async () => AUTH)
+    const response = await loader.fetch(request({ model: "qwen3.8-flash", messages: [{ role: "user", content: "hi" }], stream: true }))
+    const reader = response.body.getReader()
+    await reader.read()
+    await reader.cancel()
+    await new Promise((resolve) => setTimeout(resolve, 120))
+  })
+})
+
+test("活动判定认数字时间戳（毫秒与秒）", async () => {
+  const { todayClaimEvidence } = await import("../src/activity.mjs")
+  const now = Date.parse("2026-12-10T04:00:00Z")
+  for (const stamp of [now, Math.floor(now / 1000)]) {
+    const evidence = todayClaimEvidence({ consumptions: [{ occurredTime: stamp, title: "每日签到", pointDelta: 5 }] }, now)
+    assert.equal(evidence?.credit, 5, `时间戳 ${stamp} 未被识别`)
+  }
+})
+
+test("checkin 走契约字段 outcome（写 status 会被宿主改写成 failed）", async () => {
+  await withFakeUpstream(async () => {
+    const plugin = await KbotPlugin()
+    // 无流水实证 → 必须是 captcha，且不能出现自定义 status 字段
+    const manual = await plugin.auth.checkin(async () => AUTH)
+    assert.equal(manual.outcome, "captcha", "无签到端点时如实报 captcha")
+    assert.equal(manual.status, undefined, "契约里没有 status 字段")
+    assert.ok(["claimed", "done", "ineligible", "inactive", "captcha", "failed"].includes(manual.outcome))
+    assert.equal(typeof manual.until, "number")
+    // 未登录
+    const anonymous = await plugin.auth.checkin(async () => null)
+    assert.equal(anonymous.outcome, "inactive")
+  })
+})
+
+test("模型目录拉取失败时打 magpie.fellBack 标记，宿主才会重试", async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async () => new Response("boom", { status: 500 })
+  try {
+    const plugin = await KbotPlugin()
+    const map = await plugin.provider.models(null, { auth: AUTH })
+    assert.equal(map[Symbol.for("magpie.fellBack")], true, "兜底目录必须带 fellBack 标记")
+    assert.ok(Object.keys(map).length > 0, "兜底也必须给静态模型，不能 0 models")
+    // 无凭据同样走兜底
+    const anonymous = await plugin.provider.models(null, {})
+    assert.equal(anonymous[Symbol.for("magpie.fellBack")], true)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("推理链路：enable_thinking 透传、reasoning_content 不被当成正文", async () => {
+  const frames = [
+    { choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { reasoning_content: "先算平方" }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { content: "9" }, finish_reason: "stop" }], usage: { prompt_tokens: 3, completion_tokens: 12, total_tokens: 15 } },
+  ]
+  const original = globalThis.fetch
+  let seenBody = null
+  globalThis.fetch = async (input, init) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/harness/models")) return new Response(MODELS_JSON, { status: 200, headers: { "content-type": "application/json" } })
+    if (url.includes("/harness/chat/completions")) {
+      seenBody = JSON.parse(String(init?.body ?? "{}"))
+      return new Response(sseBody(frames), { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const loader = await plugin.auth.loader(async () => AUTH)
+    const response = await loader.fetch(request({ model: "qwen3.8-flash", messages: [{ role: "user", content: "3 的平方" }] }))
+    const body = await response.json()
+    assert.equal(body.choices[0].message.content, "9", "思维链不能混进正文")
+    assert.equal(body.choices[0].message.reasoning_content, "先算平方", "非流式必须带回推理")
+    const streaming = await loader.fetch(request({ model: "qwen3.8-flash", messages: [{ role: "user", content: "3 的平方" }], stream: true }))
+    const text = await streaming.text()
+    assert.match(text, /reasoning_content/, "流式必须原样透传推理帧")
+  } finally {
+    globalThis.fetch = original
+  }
+  assert.ok(seenBody, "上游请求体必须被构造")
+})
+
+test("上游不支持视觉：多模态模型也要声明 image=false，避免静默吞图", async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    success: true,
+    data: { models: [{ model: "qwen3.8-flash", name: "默认", multimodal: true, deepThinking: true, reasoningEffortList: [{ value: "max", isDefault: true }] }] },
+  }), { status: 200, headers: { "content-type": "application/json" } })
+  try {
+    const plugin = await KbotPlugin()
+    const map = await plugin.provider.models(null, { auth: AUTH })
+    const row = map["qwen3.8-flash"]
+    assert.equal(row.capabilities.input.image, false, "上游实测拒绝 content 数组，声明 true 等于骗宿主")
+    assert.deepEqual(row.modalities.input, ["text"])
+    assert.equal(row.capabilities.reasoning, true, "deepThinking 模型应声明推理能力")
+  } finally {
+    globalThis.fetch = original
+  }
 })

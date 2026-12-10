@@ -56,7 +56,11 @@ export function todayClaimEvidence(data, now = Date.now()) {
     for (const row of flow) {
       if (!row || typeof row !== "object") continue
       const t = row.occurredTime ?? row.occurred_at ?? row.time ?? row.createdAt ?? row.date ?? ""
-      if (!String(t).startsWith(day)) continue
+      // 时间戳两种形态都要认：字符串日期直接比前缀，数字（秒/毫秒）先换成北京时间自然日再比。
+      const stamp = typeof t === "number" || /^\d{10,13}$/.test(String(t))
+        ? beijingDay(Number(t) < 1e12 ? Number(t) * 1000 : Number(t))
+        : String(t)
+      if (!stamp.startsWith(day)) continue
       const title = String(row.title ?? row.event ?? row.eventName ?? row.name ?? row.reason ?? "")
       const delta = num(row.pointDelta ?? row.points ?? row.amount ?? row.total_amount ?? row.value)
       const isGrant = /签到|每日|登录|赠送|领取|sign.?in|daily|check.?in|grant/i.test(title)
@@ -68,52 +72,54 @@ export function todayClaimEvidence(data, now = Date.now()) {
   return null
 }
 
+/**
+ * 契约 §P1.2 ⑥：checkin 返回 {outcome, credit?, streak?, message?, until?}。
+ * outcome ∈ claimed | done | ineligible | inactive | captcha | failed —— 无效值会被宿主改写成 failed，
+ * 所以这里绝不返回自定义的 status/manual 等名字。
+ */
+function verdict(outcome, { credit = 0, message = "", until, evidence } = {}) {
+  const out = { outcome, credit, message }
+  if (until) out.until = until
+  if (evidence) out.evidence = evidence
+  return out
+}
+
 /** 纯函数：把额度响应判定为活动状态。 */
 export function evaluateActivity(data, now = Date.now()) {
   const evidence = todayClaimEvidence(data, now)
   const credit = num(data?.current_credits ?? data?.availablePoints ?? 0)
   const nextGrantAt = num(data?.next_grant_at ?? data?.nextGrantAt ?? 0)
-  const detail = {
-    credit,
-    gifted: num(data?.gifted_credits),
-    nextGrantAt,
-    nextGrantAtText: nextGrantAt ? new Date(nextGrantAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "",
-    source: "credit/usage",
-  }
   if (evidence) {
-    return {
-      status: "done",
+    return verdict("done", {
       credit: evidence.credit,
       message: `今日已领取 ${evidence.credit} 积分（服务端流水实证：${evidence.source}）`,
-      detail: { ...detail, evidence },
-    }
+      evidence,
+      until: nextGrantAt || undefined,
+    })
   }
-  return {
-    status: "manual",
+  // 本渠道没有公开签到端点、响应里也没有"今日已领"字段：如实报 captcha（需人工去官网领），
+  // 不把「活动存在」谎报成「已发放」。
+  const nextText = nextGrantAt ? new Date(nextGrantAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "见官网"
+  return verdict("captcha", {
     credit: 0,
-    message: `未检测到今日签到入账。当前积分 ${credit}，下次发放 ${detail.nextGrantAtText || "见官网"}；请前往官网手动领取，插件不虚报已发放。`,
-    detail,
-  }
+    message: `本通道无自动签到接口，未检测到今日入账。当前积分 ${credit}，下次发放 ${nextText}；请到官网手动领取。`,
+    until: nextGrantAt || undefined,
+  })
 }
 
 /** 供 magpie auth.checkin(getAuth) 钩子调用。 */
 export async function checkinStatus(getAuth) {
   let auth
-  try { auth = await getAuth() } catch { return { status: "inactive", credit: 0, message: "未登录" } }
-  let authKey = auth?.key || auth?.access || ""
-  if (!authKey) return { status: "inactive", credit: 0, message: "未登录" }
+  try { auth = await getAuth() } catch { return verdict("inactive", { message: "未登录" }) }
+  const authKey = auth?.key || auth?.access || ""
+  if (!authKey) return verdict("inactive", { message: "未登录" })
   let credential
-  try { credential = JSON.parse(String(authKey)) } catch { return { status: "inactive", credit: 0, message: "凭据格式异常" } }
-  if (!credential.utdId) return { status: "inactive", credit: 0, message: "凭据缺少设备标识" }
+  try { credential = JSON.parse(String(authKey)) } catch { return verdict("inactive", { message: "凭据格式异常" }) }
+  if (!credential.utdId) return verdict("inactive", { message: "凭据缺少设备标识" })
   try {
     const data = await readCreditActivity(credential)
     return evaluateActivity(data)
   } catch (error) {
-    return {
-      status: "unavailable",
-      credit: 0,
-      message: `活动状态暂不可用：${String(error?.message || error)}`,
-      detail: { source: "credit/usage" },
-    }
+    return verdict("failed", { message: `活动状态暂不可用：${String(error?.message || error)}` })
   }
 }

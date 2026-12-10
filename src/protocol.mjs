@@ -26,9 +26,11 @@ export function encodeDone() {
   return "data: [DONE]\n\n"
 }
 
-export function jsonCompletion(id, model, text, usage, toolCalls) {
+export function jsonCompletion(id, model, text, usage, toolCalls, reasoning) {
   const message = { role: "assistant", content: text || (toolCalls?.length ? null : "") }
   if (toolCalls?.length) message.tool_calls = toolCalls
+  // 上游 enable_thinking=true 时非流式也要把思维链带回去，否则宿主看到的是空推理。
+  if (reasoning) message.reasoning_content = reasoning
   return {
     id,
     object: "chat.completion",

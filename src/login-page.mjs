@@ -278,13 +278,20 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
         return
       }
       if (request.method === "POST") {
-        // 只接受本次登录页发出的请求：一次性 nonce + 同源校验。
+        // 三重校验，任何一条不满足都拒：
+        // ① 一次性 nonce（页面脚本内的常量，跨源页面读不到本页 HTML）。
+        // ② Host 必须就是本机回环端口——DNS rebinding 时浏览器发出的是攻击者域名，这里直接挡死。
+        // ③ Origin/Referer 若存在必须同源；不存在不拒绝，避免个别浏览器不发这两个头时把正常登录挡掉。
         const port = server?.address()?.port
-        const allowed = port ? new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]) : new Set()
+        const allowedHosts = port ? new Set([`127.0.0.1:${port}`, `localhost:${port}`]) : new Set()
+        const allowedOrigins = port ? [`http://127.0.0.1:${port}`, `http://localhost:${port}`] : []
+        const host = String(request.headers.host || "").toLowerCase()
         const origin = String(request.headers.origin || "")
         const referer = String(request.headers.referer || "")
-        const sameOrigin = [...allowed].some((base) => origin === base || referer.startsWith(`${base}/`))
-        if (request.headers["x-page-nonce"] !== nonce || !sameOrigin) {
+        const hostOk = allowedHosts.has(host)
+        const originOk = origin === "" || allowedOrigins.includes(origin)
+        const refererOk = referer === "" || allowedOrigins.some((base) => referer === `${base}/` || referer.startsWith(`${base}/`))
+        if (request.headers["x-page-nonce"] !== nonce || !hostOk || !originOk || !refererOk) {
           reply(response, { message: "来源未授权" }, 403)
           return
         }

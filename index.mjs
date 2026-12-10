@@ -74,6 +74,20 @@ function authKey(account) {
 
 // 五类布尔必须写全：只写 {text:true} 等于厂商未表态，宿主会回退 models.dev 投票（技能 §5）。
 const TEXT_ONLY = Object.freeze({ text: true, image: false, audio: false, video: false, pdf: false })
+// 契约 §P1.2 ⑦：模型表是兜底数据时必须带这个 Symbol，宿主据此重试而不是当权威缓存。
+const FELL_BACK = Symbol.for("magpie.fellBack")
+
+function fellBack(map) {
+  Object.defineProperty(map, FELL_BACK, { value: true, enumerable: false, configurable: true })
+  return map
+}
+
+/** 兜底目录行数组带标记：FALLBACK_MODELS 是冻结对象，只能复制一份再打标。 */
+function fellBackRows(rows) {
+  const copy = [...rows]
+  Object.defineProperty(copy, FELL_BACK, { value: true, enumerable: false, configurable: true })
+  return copy
+}
 
 function modelRows(models) {
   const seen = new Set()
@@ -83,7 +97,6 @@ function modelRows(models) {
     seen.add(item.model)
     const id = item.model
     const name = item.name === "默认" ? `${id}（默认）` : item.name || id
-    const image = item.multimodal === true
     const efforts = Array.isArray(item.reasoningEffortList)
       ? [...new Set(item.reasoningEffortList.map((effort) => String(effort?.value ?? "").trim()).filter(Boolean))]
       : []
@@ -92,13 +105,16 @@ function modelRows(models) {
       name,
       api: { id, url: BASE, npm: SDK },
       status: "active",
-      modalities: { input: image ? ["text", "image"] : ["text"], output: ["text"] },
+      // 视觉必须声明 false：上游据实测拒绝 OpenAI 形态的 content 数组（"您没有上传图片"），
+      // 官方客户端的图片走独立上传流程，本通道拿不到。声明 true 会让宿主放行图片然后被静默吞掉。
+      modalities: { input: ["text"], output: ["text"] },
       capabilities: {
+        // 上游 enable_thinking=true 实测会吐 delta.reasoning_content 与 reasoning_tokens。
         reasoning: item.deepThinking === true || efforts.length > 0,
         // 上游实测支持 tools 并回 tool_calls 帧，声明为 true 才不会被宿主静默关掉工具。
         toolcall: true,
         attachment: false,
-        input: { ...TEXT_ONLY, image },
+        input: { ...TEXT_ONLY },
         output: { ...TEXT_ONLY },
       },
       // 这些模型消耗订阅积分额度，不属于免费档。
@@ -215,8 +231,8 @@ export async function KbotPlugin() {
         return value
       } catch {
         // 失败短 TTL：不至于每个请求都打上游，也不会长期卡在兜底目录。
-        const value = hit?.rows ?? FALLBACK_MODELS
-        modelCache.set(cacheKey, { at: Date.now(), rows: value, ttl: MODELS_FAIL_TTL })
+        const value = hit?.rows && !hit?.[FELL_BACK] ? hit.rows : fellBackRows(FALLBACK_MODELS)
+        modelCache.set(cacheKey, { at: Date.now(), rows: value, ttl: MODELS_FAIL_TTL, [FELL_BACK]: true })
         return value
       } finally {
         inflight.delete(cacheKey)
@@ -319,8 +335,19 @@ export async function KbotPlugin() {
           async fetch(input, init) {
             const request = input instanceof Request ? input : new Request(input, init)
             const url = new URL(request.url)
+            // 有些 SDK 会先探 /models 做能力发现：给一份 OpenAI 形状的目录，别让它 404 后判定渠道不可用。
+            if (/\/models$/.test(url.pathname)) {
+              const list = await modelsFor(credential)
+              return new Response(JSON.stringify({
+                object: "list",
+                data: list.map((item) => ({ id: item.model, object: "model", owned_by: "quark", created: 0 })),
+              }), { status: 200, headers: { "content-type": "application/json; charset=utf-8" } })
+            }
             if (!/\/chat\/completions$/.test(url.pathname)) {
-              return new Response(JSON.stringify({ error: { message: "只支持 chat/completions" } }), { status: 404 })
+              return new Response(JSON.stringify({ error: { message: "只支持 chat/completions 与 models" } }), {
+                status: 404,
+                headers: { "content-type": "application/json; charset=utf-8" },
+              })
             }
             let body
             try { body = await request.json() } catch { return errorResponse("请求体不是 JSON", 400) }
@@ -350,20 +377,28 @@ export async function KbotPlugin() {
             if (Array.isArray(body.tools) && body.tools.length) extra.tools = body.tools
             if (body.tool_choice !== undefined) extra.tool_choice = body.tool_choice
             if (body.parallel_tool_calls !== undefined) extra.parallel_tool_calls = body.parallel_tool_calls
-            for (const key of ["temperature", "top_p", "presence_penalty", "frequency_penalty", "stop"]) {
+            for (const key of ["temperature", "top_p", "presence_penalty", "frequency_penalty", "stop", "seed", "response_format"]) {
               if (body[key] !== undefined) extra[key] = body[key]
             }
+            // 思维链：上游只认 enable_thinking，reasoning_effort/thinking 实测无效。
+            // 默认开关对齐官方客户端（目录里 isDefault 的档位是 max），显式关闭信号优先。
+            const reasoningCapable = requested.deepThinking === true || (requested.reasoningEffortList?.length ?? 0) > 0
+            const thinkingOff = body.enable_thinking === false
+              || body.reasoning_effort === "none"
+              || body.thinking?.type === "disabled"
+              || body.reasoning === false
+            if (reasoningCapable) extra.enable_thinking = !thinkingOff
 
             // OpenAI 语义：stream 缺省或 false = 非流式，只有显式 true 才走 SSE。
             if (body.stream !== true) {
               try {
-                const { usage, toolCalls, text } = await chat(credential, {
+                const { usage, toolCalls, text, reasoning } = await chat(credential, {
                   model: requested.model,
                   messages,
                   extra,
                   onDelta: () => {},
                 })
-                return new Response(JSON.stringify(jsonCompletion(completionId, body.model, text, usage, toolCalls)), {
+                return new Response(JSON.stringify(jsonCompletion(completionId, body.model || requested.model, text, usage, toolCalls, reasoning)), {
                   status: 200,
                   headers: { "content-type": "application/json; charset=utf-8" },
                 })
@@ -379,6 +414,7 @@ export async function KbotPlugin() {
             const encoder = new TextEncoder()
             const abortController = new AbortController()
             if (request.signal) request.signal.addEventListener("abort", () => abortController.abort(), { once: true })
+            const modelId = body.model || requested.model
 
             // 两阶段：先确认上游握手成功。鉴权/签名/业务错误在返回 200 之前以真实状态码抛出，
             // 不再把「上游错误」伪装成 assistant 正文让宿主误判成功（根因 BUG-1）。
@@ -398,19 +434,28 @@ export async function KbotPlugin() {
               })
             }
 
+            // 宿主/客户端断开后（cancel）不能再 enqueue/close，否则抛 ERR_INVALID_STATE 变成未捕获异常。
+            let closed = false
             const stream = new ReadableStream({
               async start(controller) {
-                const push = (value) => controller.enqueue(encoder.encode(value))
+                const push = (value) => {
+                  if (closed) return
+                  try {
+                    controller.enqueue(encoder.encode(value))
+                  } catch {
+                    closed = true
+                  }
+                }
                 try {
-                  push(encodeChunk(completionId, body.model, { delta: { role: "assistant" } }))
+                  push(encodeChunk(completionId, modelId, { delta: { role: "assistant" } }))
                   // onFrame 原样透传上游 delta：tool_calls / reasoning 帧不再被丢弃。
                   const { usage, finishReason } = await consumeChatStream(upstream, {
                     signal: abortController.signal,
-                    onFrame: (delta) => push(encodeChunk(completionId, body.model, { delta })),
+                    onFrame: (delta) => push(encodeChunk(completionId, modelId, { delta })),
                   })
-                  push(encodeChunk(completionId, body.model, { finishReason: finishReason || "stop" }))
+                  push(encodeChunk(completionId, modelId, { finishReason: finishReason || "stop" }))
                   // 透传上游真实 token 用量，宿主/账本不再记为 0。
-                  if (usage) push(encodeUsageChunk(completionId, body.model, usage))
+                  if (usage) push(encodeUsageChunk(completionId, modelId, usage))
                   push(encodeDone())
                 } catch (error) {
                   // 流已开始，无法改状态码；用 SSE 错误帧明确告知，而不是伪装成正文。
@@ -418,10 +463,16 @@ export async function KbotPlugin() {
                   push(`data: ${JSON.stringify({ error: { message: notice, type: "upstream_error" } })}\n\n`)
                   push(encodeDone())
                 } finally {
-                  controller.close()
+                  if (!closed) {
+                    closed = true
+                    try { controller.close() } catch {}
+                  }
                 }
               },
-              cancel() { abortController.abort() },
+              cancel() {
+                closed = true
+                abortController.abort()
+              },
             })
             return new Response(stream, { status: 200, headers: sseHeaders() })
           },
@@ -447,6 +498,7 @@ export async function KbotPlugin() {
       },
 
       // 积分活动（签到）：只报服务端实证，查不到就引导手动领取，不虚报。
+      // 返回契约形状 {outcome,...}（§P1.2 ⑥），字段名写错会被宿主统一改写成 failed。
       async checkin(getAuth) {
         return checkinStatus(getAuth)
       },
@@ -456,8 +508,11 @@ export async function KbotPlugin() {
       id: PROVIDER,
       async models(_provider, { auth } = {}) {
         const credential = credentialOf(auth)
-        if (!credential) return modelMap(FALLBACK_MODELS)
-        return modelMap(await modelsFor(credential))
+        if (!credential) return fellBack(modelMap(FALLBACK_MODELS))
+        const rows = await modelsFor(credential)
+        const map = modelMap(rows)
+        // 失败兜底时必须打标记，否则宿主把兜底目录当权威、不再重试（契约 §P1.2 ⑦）。
+        return rows?.[FELL_BACK] ? fellBack(map) : map
       },
     },
 

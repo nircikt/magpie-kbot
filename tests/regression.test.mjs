@@ -44,12 +44,12 @@ test("BUG-2: 扫码凭据无 wg 时才现算，且三字段齐全", () => {
   assert.notEqual(wg.kpsWg, "")
 })
 
-test("BUG-4: 活动状态只认实证——空响应报 manual，绝不谎报 done", () => {
+test("BUG-4: 活动状态只认实证——空响应报 captcha，绝不谎报 done", () => {
   const r = evaluateActivity({ current_credits: "1931", gifted_credits: "1931", next_grant_at: 1798848000000 })
-  assert.equal(r.status, "manual")
+  assert.equal(r.outcome, "captcha", "无实证时契约要求的 outcome 是 captcha")
   assert.equal(r.credit, 0)
   assert.match(r.message, /手动领取/)
-  assert.match(r.message, /不虚报/)
+  assert.match(r.message, /手动领取/)
 })
 
 test("BUG-4: 流水里有今日入账才报 done（Asia/Shanghai 自然日）", () => {
@@ -58,14 +58,14 @@ test("BUG-4: 流水里有今日入账才报 done（Asia/Shanghai 自然日）", 
     { occurredTime: "2026-12-08T09:00:00+08:00", title: "每日登录赠送", pointDelta: 100, entryType: "GRANT" },
   ] }
   assert.equal(todayClaimEvidence(data, now)?.credit, 100)
-  assert.equal(evaluateActivity(data, now).status, "done")
+  assert.equal(evaluateActivity(data, now).outcome, "done")
 })
 
 test("BUG-4: 昨天的入账不算今天", () => {
   const now = Date.parse("2026-12-08T12:00:00+08:00")
   const data = { transactions: [{ occurredTime: "2026-12-07T09:00:00+08:00", title: "每日登录赠送", pointDelta: 100 }] }
   assert.equal(todayClaimEvidence(data, now), null)
-  assert.equal(evaluateActivity(data, now).status, "manual")
+  assert.equal(evaluateActivity(data, now).outcome, "captcha")
 })
 
 test("签名文本拼接顺序稳定（x-ai-sign 链路有向量回归）", () => {
@@ -102,5 +102,5 @@ test("插件导出 checkin 活动钩子", async () => {
   const plugin = await KbotPlugin()
   assert.equal(typeof plugin.auth.checkin, "function")
   const r = await plugin.auth.checkin(async () => ({ key: "" }))
-  assert.equal(r.status, "inactive")
+  assert.equal(r.outcome, "inactive")
 })

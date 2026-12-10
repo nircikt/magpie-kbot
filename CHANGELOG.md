@@ -1,5 +1,23 @@
 # 更新记录
 
+## 1.2.0
+
+第二轮深度自检的修复批次：全部结论都有上游实测对照（`enable_thinking` 探针、`content` 数组探针、契约 §P1.2 核对）。
+
+**功能**
+- **推理链路真正打通**：上游只认 `enable_thinking:true`（实测出 `delta.reasoning_content` + `reasoning_tokens`），`reasoning_effort`/`thinking` 参数完全无效。此前既不发 `enable_thinking`、也不收集思维链，等于「声明有推理但不生效」。现对 `deepThinking` 模型默认开启（对齐官方客户端默认档），显式 `enable_thinking:false` / `reasoning_effort:"none"` / `thinking.type:"disabled"` 可关闭；流式原样透传推理帧，非流式回 `message.reasoning_content`。
+- **视觉能力如实下调**：千问多模态模型在上游目录里标 `multimodal:true`，但 `harness/chat/completions` 实测拒绝 OpenAI 形态的 `content` 数组（图片按字符串形态通过校验后模型仍答「您没有上传图片」），官方客户端的图片走独立上传流程。继续声明 `image:true` 会让宿主放行图片再被静默吞掉，现统一 `image:false` / `modalities.input:["text"]`。
+- **透传 `response_format` / `seed`**：两者上游实测接受，`json_object` 能正确输出 JSON；此前丢弃导致结构化输出请求静默退化成自由文本。
+- **兼容 `/models` 探测**：SDK 先探 `/models` 时返回 OpenAI 形状目录，不再 404 被判渠道不可用；非 chat 路径的 404 补上 `application/json`。
+
+**契约 / 稳定性**
+- **`auth.checkin` 字段名修正**：原返回 `{status:"manual"}`，而契约要求 `{outcome}`（claimed/done/ineligible/inactive/captcha/failed），字段名不对会被宿主统一改写成 `failed` —— 积分活动状态一直是错的。现按契约返回 `outcome`，无实证时如实报 `captcha` 并给 `until`（下次发放时间）。
+- **模型目录兜底打标记**：拉取失败时返回的静态目录补 `Symbol.for("magpie.fellBack")`，否则宿主把兜底当权威缓存、不再重试。
+- **流式 body 不再 enqueue-after-cancel**：客户端断开后再 `enqueue`/`close` 会抛 `ERR_INVALID_STATE` 变成未捕获异常；现统一走带关闭标志的 `push`。
+- **连接不再泄漏**：提前读到 `[DONE]`、被 abort 或抛错时对 reader 调 `cancel()`（原来只 `releaseLock()`，底层连接不还池）。
+- **非流式总时长兜底**：新增 `totalMs`（默认 10 分钟），每次读取取 `min(空闲预算, 总时长剩余)`，慢速滴流不会再把请求挂死。
+- **登录页来源校验加强且不再可能误挡**：改为 nonce + `Host` 必须是本机回环端口 +（若存在）Origin/Referer 同源；`Host` 校验对 DNS rebinding 是确定性拦截，缺 Origin/Referer 也不再拒绝正常登录。
+
 ## 1.1.0
 
 按插件契约做全量自检后的修复批次（实测驱动）。
