@@ -232,7 +232,7 @@ test("本机导入 authorize 秒回，不做额度网络请求（BUG #62）", as
   } finally { globalThis.fetch = orig }
 })
 
-test("签到流水 UTC 时间戳按北京日切判定，不漏判（BUG #63）", async () => {
+test("签到流水 UTC 时间戳按北京日切判定，不漏判（BUG #62）", async () => {
   const { evaluateActivity } = await import("../src/activity.mjs")
   // 北京 2026-12-11 01:00 = UTC 2026-12-10 17:00
   const beijingNow = new Date("2026-12-11T01:00:00+08:00").getTime()
@@ -245,7 +245,7 @@ test("签到流水 UTC 时间戳按北京日切判定，不漏判（BUG #63）",
   assert.equal(result?.credit, 5, "UTC 时间戳属于北京当日必须被认出")
 })
 
-test("模型目录跨实例共享缓存，两实例只拉一次（BUG #64）", async () => {
+test("模型目录跨实例共享缓存，两实例只拉一次（BUG #63）", async () => {
   const orig = globalThis.fetch
   let calls = 0
   globalThis.fetch = async (input) => {
@@ -266,7 +266,7 @@ test("模型目录跨实例共享缓存，两实例只拉一次（BUG #64）", a
   } finally { globalThis.fetch = orig }
 })
 
-test("宿主注入的 options.fetch 被优先使用（BUG #65）", async () => {
+test("宿主注入的 options.fetch 被优先使用（BUG #64）", async () => {
   let calls = 0
   const injected = async (input) => {
     const url = String(input?.url ?? input)
@@ -552,4 +552,116 @@ test("上游不支持视觉：多模态模型也要声明 image=false，避免�
   } finally {
     globalThis.fetch = original
   }
+})
+
+test("同设备不同账号不串额度缓存：键含 userId（BUG #65）", async () => {
+  const original = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/1/right/credit/usage")) {
+      calls += 1
+      const used = calls === 1 ? "100" : "200"
+      return new Response(JSON.stringify({ code: 0, data: { five_hours: { limit: "540", used, remaining: "440", available: true } } }), { status: 200 })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const mk = (userId) => ({ key: JSON.stringify({ ...CREDENTIAL, utdId: "t5-shared-device", userId }) })
+    const a = await plugin.auth.usage(async () => mk("user-A"))
+    const b = await plugin.auth.usage(async () => mk("user-B"))
+    assert.equal(calls, 2, "不同账号必须各打一次上游，不能吃对方的缓存")
+    assert.equal(a.windows[0].amount, 100)
+    assert.equal(b.windows[0].amount, 200)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("请求进来时 signal 已 aborted：不打上游，按 499 报取消（BUG #66）", async () => {
+  const original = globalThis.fetch
+  let upstream = 0
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/harness/models")) return new Response(MODELS_JSON, { status: 200 })
+    if (url.includes("/harness/chat/completions")) {
+      upstream += 1
+      return new Response(sseBody(CHAT_FRAMES), { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const loader = await plugin.auth.loader(async () => freshAuth())
+    const ac = new AbortController()
+    ac.abort()
+    const res = await loader.fetch("http://localhost/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "qwen3.8-flash", messages: [{ role: "user", content: "hi" }] }),
+      signal: ac.signal,
+    })
+    assert.equal(upstream, 0, "客户端早已断开，不能再打上游浪费额度")
+    assert.equal(res.status, 499)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("登录成功响应完整送达后才清理连接（BUG #67 加固）", async () => {
+  const { startLoginPage } = await import("../src/login-page.mjs")
+  let url
+  const pending = startLoginPage({ open: false, timeoutMs: 8000, onReady: (u) => { url = u } })
+  while (!url) await new Promise((r) => setTimeout(r, 20))
+  const html = await (await fetch(url)).text()
+  const nonce = html.match(/PAGE_NONCE\s*=\s*"([^"]+)"/)[1]
+  const res = await fetch(`${url}api/ticket`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-page-nonce": nonce },
+    body: JSON.stringify({ ticket: "test-ticket" }),
+  })
+  const body = await res.json()
+  assert.equal(body.ok, true, "成功响应不能被 closeAllConnections 截断")
+  const result = await pending
+  assert.equal(result.serviceTicket, "test-ticket")
+})
+
+test("无时区厂商时间戳按北京时间解析，不随宿主时区漂移（BUG #68）", async () => {
+  const { todayClaimEvidence } = await import("../src/activity.mjs")
+  const now = Date.parse("2026-12-11T23:00:00+08:00")
+  const ev = todayClaimEvidence({ transactions: [{ time: "2026-12-11 20:00:00", title: "每日签到", pointDelta: 5 }] }, now)
+  assert.ok(ev, "北京时间晚间流水必须判为今日")
+  assert.equal(ev.credit, 5)
+})
+
+test("inflight 合并时首个调用方取消不污染其他调用方（BUG #69）", async () => {
+  const original = globalThis.fetch
+  let release
+  globalThis.fetch = (input, init) => new Promise((resolve, reject) => {
+    const url = String(input?.url ?? input)
+    if (!url.includes("/1/right/credit/usage")) { resolve(new Response("{}", { status: 404 })); return }
+    init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })))
+    release = () => resolve(new Response(JSON.stringify({ code: 0, data: { five_hours: { limit: "540", used: "7", remaining: "533", available: true } } }), { status: 200 }))
+  })
+  try {
+    const plugin = await KbotPlugin()
+    const auth = freshAuth()
+    const ac = new AbortController()
+    const t1 = plugin.auth.usage(async () => auth, {}, { signal: ac.signal })
+    await new Promise((r) => setTimeout(r, 10))
+    const t2 = plugin.auth.usage(async () => auth)
+    setTimeout(() => ac.abort(), 30)
+    setTimeout(() => release?.(), 120)
+    await assert.rejects(t1)
+    const r2 = await t2
+    assert.equal(r2.windows[0].amount, 7, "未取消的调用方应重新发起请求并拿到数据")
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("checkin 凭据为 JSON null 时返回 inactive 而非崩溃（BUG #70）", async () => {
+  const { checkinStatus } = await import("../src/activity.mjs")
+  const r = await checkinStatus(async () => ({ key: "null" }))
+  assert.equal(r.outcome, "inactive")
 })

@@ -4,8 +4,8 @@ import { readCreditActivity } from "./harness.mjs"
  * 积分活动（签到 / 每日领取）
  *
  * 设计铁律（KNOWN_ISSUES 陷阱 #96）：
- *  - 只有服务端流水的实证才能报 status="done"，绝不读静态规则/额度上限就谎报"已发放"。
- *  - 当前渠道没有公开的自动签到端点；因此默认返回 "manual" 引导用户去官网领取。
+ *  - 只有服务端流水的实证才能报 outcome="done"，绝不读静态规则/额度上限就谎报"已发放"。
+ *  - 当前渠道没有公开的自动签到端点；因此默认返回 "captcha" 引导用户去官网手动领取。
  *  - 若上游某天暴露了明确的"今日已领"字段或流水，本模块会优先采信，自动升级为 done。
  *
  * 契约 §P1.2 ⑥ 返回形状：{outcome, credit, message, until?, evidence?}。
@@ -74,8 +74,12 @@ export function todayClaimEvidence(data, now = Date.now()) {
         const n = Number(t)
         stamp = beijingDay(n < 1e12 ? n * 1000 : n)
       } else {
-        const parsed = Date.parse(String(t))
-        stamp = Number.isFinite(parsed) ? beijingDay(parsed) : String(t)
+        // 厂商无时区后缀的日期时间按北京时间解（BUG #68）：Date.parse 默认按宿主本地时区，
+        // 非 +8 宿主会把晚间流水错判到次日。ISO 带 Z/偏移的仍按原样解析。
+        const s = String(t)
+        const naive = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(s) && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)
+        const parsed = Date.parse(naive ? `${s.replace(" ", "T")}+08:00` : s)
+        stamp = Number.isFinite(parsed) ? beijingDay(parsed) : s
       }
       if (!stamp.startsWith(day)) continue
       const title = String(row.title ?? row.event ?? row.eventName ?? row.name ?? row.reason ?? "")
@@ -132,7 +136,8 @@ export async function checkinStatus(getAuth) {
   if (!authKey) return verdict("inactive", { message: "未登录" })
   let credential
   try { credential = JSON.parse(String(authKey)) } catch { return verdict("inactive", { message: "凭据格式异常" }) }
-  if (!credential.utdId) return verdict("inactive", { message: "凭据缺少设备标识" })
+  // JSON "null" 能解析成功但取属性会崩（BUG #70）：可选链兜住。
+  if (!credential?.utdId) return verdict("inactive", { message: "凭据缺少设备标识" })
   try {
     const data = await readCreditActivity(credential)
     return evaluateActivity(data)

@@ -1,5 +1,17 @@
 # 更新记录
 
+## 1.2.3
+
+第五轮全面自检：6 项问题（5 项实证复现 + 1 项防御加固），全部先复现后修复，测试 50→56。
+
+- **同设备多账号串缓存（BUG #65）**：额度/目录缓存键只用 `utdId`（设备标识），本机导入的不同夸克账号共享同一 utdId，账号 B 会吃到账号 A 的额度与目录。现键改为 `utdId#userId` 复合身份。复现：两账号只打 1 次上游、都拿到 100；修复后 2 次、100/200。
+- **请求进来时 signal 已 aborted 仍打上游（BUG #66）**：loader 只挂 abort 监听，signal 已 aborted 时监听永不触发，客户端早已断开仍完整跑完上游请求（浪费额度）。现已取消直接短路返回 499，流式/非流式两分支都修；中途取消也按 499 报，不再把取消当 502 上游故障。复现：upstream=1/status 200 → 修复后 upstream=0/status 499。
+- **登录成功响应可能被连接清���截断（BUG #67，防御加固）**：`finish` 里 `closeAllConnections()` 紧跟 `reply()`，理论上可在响应写出前销毁 socket。现改为 `close()` + `closeIdleConnections()` 立即清空闲连接，残余连接 1s 宽限后全清（定时器 unref）。本地探针修复前后均完整送达，属消除竞态窗口。
+- **无时区厂��时间戳随宿主时区漂移（BUG #68）**：签到流水的 `2026-12-11 20:00:00` 这类无时区串被 `Date.parse` 按宿主本地时区解析，非 +8 宿主把晚间流水错判到次日。现无时区后缀的日期时间强制按北京时间（+08:00）解析。复现：TZ=UTC 下 evidence=null → 修复后 UTC/America/New_York 均 credit=5。
+- **inflight 合并被首个调用方的取消污染（BUG #69）**：`usage()` 并发合并共享同一 Promise，首个调用方取消会让其他未取消的调用方一起收到 AbortError。现共享任务失败且本调用方未取消时重新发起独立请求。复现：caller2=rejected:aborted → 修复后 caller2=ok。
+- **checkin 凭据为 JSON `null` 时崩溃（BUG #70）**：`JSON.parse("null")` 成功后取 `.utdId` 抛 TypeError，钩子直接 reject。现可选链兜住，返回 `inactive`。
+- 修正 `src/activity.mjs` 文件头遗留的旧契约措辞（status/manual → outcome/captcha）；修正 3 处测试编号与 KNOWN_ISSUES 对齐。
+
 ## 1.2.2
 
 第四轮全面自检：14 项实证问题（含审计 13 项 + 非流式取消透传），全部先复现后修复，测试 38→50。

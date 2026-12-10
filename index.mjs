@@ -248,7 +248,8 @@ export async function KbotPlugin(_input, options) {
   const USAGE_TTL = 60_000
   const USAGE_FAIL_TTL = 5_000
   const modelsFor = async (account, force = false) => {
-    const cacheKey = account.utdId || account.userId
+    // 缓存键必须含账号身份：本机导入的不同账号共享同一设备 utdId，只按 utdId 缓存会串号（BUG #65）。
+    const cacheKey = `${account.utdId || ""}#${account.userId || ""}`
     const hit = modelCache.get(cacheKey)
     if (!force && hit && Date.now() - hit.at < hit.ttl) return hit.rows
     if (!force && inflight.has(cacheKey)) return inflight.get(cacheKey)
@@ -429,8 +430,12 @@ export async function KbotPlugin(_input, options) {
             // OpenAI 语义：stream 缺省或 false = 非流式，只有显式 true 才走 SSE。
             if (body.stream !== true) {
               // 非流式也要跟着宿主取消：客户端断开后中止上游读取，不等 600s 总时长兜底。
+              // signal 可能进来时就已 aborted（客户端早已断开），只挂监听会永远不触发（BUG #66）。
               const abortController = new AbortController()
-              if (request.signal) request.signal.addEventListener("abort", () => abortController.abort(), { once: true })
+              if (request.signal?.aborted) abortController.abort()
+              else if (request.signal) request.signal.addEventListener("abort", () => abortController.abort(), { once: true })
+              // 已取消直接短路：不依赖 fetch 实现是否 honoring signal，保证零上游调用。
+              if (abortController.signal.aborted) return errorResponse("客户端已取消", 499)
               try {
                 const { usage, toolCalls, text, reasoning } = await chat(credential, {
                   model: requested.model,
@@ -439,11 +444,14 @@ export async function KbotPlugin(_input, options) {
                   onDelta: () => {},
                   signal: abortController.signal,
                 })
+                // 客户端已断开：按 499 报取消，不把半截正文当成功、也不把取消当上游故障。
+                if (abortController.signal.aborted) return errorResponse("客户端已取消", 499)
                 return new Response(JSON.stringify(jsonCompletion(completionId, body.model || requested.model, text, usage, toolCalls, reasoning)), {
                   status: 200,
                   headers: { "content-type": "application/json; charset=utf-8" },
                 })
               } catch (error) {
+                if (abortController.signal.aborted) return errorResponse("客户端已取消", 499)
                 return errorResponse(error?.message || error, error?.status || 502, {
                   signIn: error?.signIn,
                   retryAfter: error?.retryAfter,
@@ -454,7 +462,9 @@ export async function KbotPlugin(_input, options) {
 
             const encoder = new TextEncoder()
             const abortController = new AbortController()
-            if (request.signal) request.signal.addEventListener("abort", () => abortController.abort(), { once: true })
+            if (request.signal?.aborted) abortController.abort()
+            else if (request.signal) request.signal.addEventListener("abort", () => abortController.abort(), { once: true })
+            if (abortController.signal.aborted) return errorResponse("客户端已取消", 499)
             const modelId = body.model || requested.model
 
             // 两阶段：先确认上游握手成功。鉴权/签名/业务错误在返回 200 之前以真实状态码抛出，
@@ -468,6 +478,7 @@ export async function KbotPlugin(_input, options) {
                 extra,
               })
             } catch (error) {
+              if (abortController.signal.aborted) return errorResponse("客户端已取消", 499)
               return errorResponse(error?.message || error, error?.status || 502, {
                 signIn: error?.signIn,
                 retryAfter: error?.retryAfter,
@@ -475,7 +486,7 @@ export async function KbotPlugin(_input, options) {
               })
             }
 
-            // 宿主/客户端断开后（cancel）不能再 enqueue/close，否则抛 ERR_INVALID_STATE 变成未捕获异常。
+            // 宿主/客户端断开后（cancel）不能再 enqueue/close，否则抛 ERR_INVALID_STATE ��成未捕获异常。
             let closed = false
             const stream = new ReadableStream({
               async start(controller) {
@@ -525,11 +536,18 @@ export async function KbotPlugin(_input, options) {
         const credential = credentialOf(auth)
         if (!credential) return { error: "未登录", windows: [], signIn: "expired" }
         // 额度读取按账号身份缓存：成功 60s、失败 5s（契约 §P4.3），并合并并发请求。
-        // 路由/卡片会频繁读额度，不缓存等于每次都打上游。
-        const cacheKey = credential.utdId || credential.userId || "anon"
+        // 路由/卡片会频繁读额度，不缓存等于每次都打上游。键含 userId，防同设备多账号串缓存。
+        const cacheKey = `${credential.utdId || ""}#${credential.userId || ""}`
         const hit = usageCache.get(cacheKey)
         if (hit && Date.now() - hit.at < hit.ttl) return hit.value
-        if (usageInflight.has(cacheKey)) return usageInflight.get(cacheKey)
+        if (usageInflight.has(cacheKey)) {
+          try {
+            return await usageInflight.get(cacheKey)
+          } catch (error) {
+            // 首个调用方取消会污染共享任务：本调用方没被取消就重新发起独立请求（BUG #69）。
+            if (signal?.aborted) throw error
+          }
+        }
         const task = (async () => {
           try {
             const data = await readUsage(credential, { signal })

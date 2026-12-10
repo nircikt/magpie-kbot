@@ -246,8 +246,11 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
       settled = true
       if (timer) clearTimeout(timer)
       // 登录结束（成功/超时/报错）必须关掉本地服务，否则每次登录泄漏一个 listening socket（BUG #58）。
+      // 先 close + 只清空闲连接：正在写出的成功响应不能被截断；残余连接 1s 宽限后全清（BUG #67 加固）。
       try { server?.close() } catch {}
-      try { server?.closeAllConnections?.() } catch {}
+      try { server?.closeIdleConnections?.() } catch {}
+      const sweep = setTimeout(() => { try { server?.closeAllConnections?.() } catch {} }, 1000)
+      sweep.unref?.()
       if (error) reject(error)
       else resolve(value)
     }
