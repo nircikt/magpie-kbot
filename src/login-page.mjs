@@ -3,15 +3,29 @@ import { readFileSync } from "node:fs"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { newUtdId, uopAccessRequest } from "./uop.mjs"
+import { httpFetch, withTimeout } from "./harness.mjs"
 
 const QR_LIB = readFileSync(new URL("./vendor/qrcode.js", import.meta.url), "utf8")
 const BASE_URI = "https://uop.quark.cn/cas/"
 const CLIENT_ID = "533"
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"
 const UTDID = newUtdId()
+const UPSTREAM_MS = 20_000
+
+// 登录链路上游请求统一走注入 fetch + 20s 超时（BUG #71/#72）：挂起不能把登录页永久挂住。
+function timedFetch(url, init = {}) {
+  const controller = new AbortController()
+  return withTimeout(
+    httpFetch(url, { ...init, signal: controller.signal }),
+    UPSTREAM_MS,
+    `登录上游请求超时（${UPSTREAM_MS}ms）`,
+    504,
+    controller,
+  )
+}
 
 function post(path, body) {
-  return fetch(`${BASE_URI}${path}`, {
+  return timedFetch(`${BASE_URI}${path}`, {
     method: "POST",
     headers: {
       "content-type": "application/x-www-form-urlencoded",
@@ -44,7 +58,7 @@ function commitLogin({ phone, smsCode }) {
 }
 
 async function qrToken() {
-  const response = await fetch(`https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin?client_id=${CLIENT_ID}`, { headers: { "user-agent": USER_AGENT } })
+  const response = await timedFetch(`https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin?client_id=${CLIENT_ID}`, { headers: { "user-agent": USER_AGENT } })
   const json = await response.json()
   const token = json?.data?.members?.token
   if (!token) throw new Error(json?.message || "获取二维码失败")
@@ -61,7 +75,7 @@ async function qrToken() {
 }
 
 function qrPoll(token, jar) {
-  return fetch(`https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken?token=${encodeURIComponent(token)}&client_id=${CLIENT_ID}`, {
+  return timedFetch(`https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken?token=${encodeURIComponent(token)}&client_id=${CLIENT_ID}`, {
     headers: { "user-agent": USER_AGENT, cookie: jar },
   }).then((response) => response.json())
 }
@@ -146,7 +160,7 @@ function showMsg(text, ok) { msg.textContent = text || ""; msg.className = ok ? 
 function done(ticket) {
   document.getElementById("form-area").style.display = "none";
   document.getElementById("done").style.display = "block";
-  post("/api/ticket", { ticket });
+  post("/api/ticket", { ticket }).catch(() => {});
 }
 
 document.querySelectorAll(".tabs button").forEach((button) => button.addEventListener("click", () => {
@@ -162,22 +176,29 @@ function renderQr(content) {
 }
 
 async function loadQr() {
-  const response = await fetch("/api/qr");
-  const data = await response.json();
-  if (!data.qr) { qrTip.textContent = data.error || "获取二维码失败"; return; }
-  qrToken = data.token;
-  renderQr(data.qr);
-  qrTip.textContent = "打开夸克 App 扫码登录";
-  pollQr();
+  try {
+    const response = await fetch("/api/qr");
+    const data = await response.json();
+    if (!data.qr) { qrTip.textContent = data.error || "获取二维码失败"; return; }
+    qrToken = data.token;
+    renderQr(data.qr);
+    qrTip.textContent = "打开夸克 App 扫码登录";
+    pollQr();
+  } catch { qrTip.textContent = "网络异常，刷新页面重试"; }
 }
 
+let pollTimer = null;
 function pollQr() {
-  setInterval(async () => {
+  // 单例定时器（BUG #73）：过期重载不再叠加轮询；成功后停表，避免对已关闭服务空转报错。
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
     if (!qrToken) return;
-    const response = await fetch("/api/qr/poll?token=" + encodeURIComponent(qrToken));
-    const data = await response.json();
-    if (data.ticket) { qrTip.textContent = "扫码成功"; done(data.ticket); }
-    else if (data.expired) { qrToken = ""; loadQr(); }
+    try {
+      const response = await fetch("/api/qr/poll?token=" + encodeURIComponent(qrToken));
+      const data = await response.json();
+      if (data.ticket) { clearInterval(pollTimer); pollTimer = null; qrTip.textContent = "扫码成功"; done(data.ticket); }
+      else if (data.expired) { qrToken = ""; loadQr(); }
+    } catch {}
   }, 1500);
 }
 
@@ -202,16 +223,19 @@ sendBtn.addEventListener("click", async () => {
   const phone = document.getElementById("phone").value.trim();
   if (!/^1\\d{10}$/.test(phone)) { showMsg("请输入正确的手机号"); return; }
   sendBtn.disabled = true;
-  const response = await post("/api/sms/send", { phone });
-  const data = await response.json();
-  if (!data.ok) {
-    sendBtn.disabled = false;
-    showMsg(data.message || "获取验证码失败");
-    return;
-  }
-  showMsg(data.message || "验证码已发送", true);
-  document.getElementById("sms").focus();
-  startCountdown(60);
+  // 网络异常必须恢复按钮（BUG #74）：原先 fetch 一拒绝按钮就永久卡死，用户无法再登录。
+  try {
+    const response = await post("/api/sms/send", { phone });
+    const data = await response.json();
+    if (!data.ok) {
+      showMsg(data.message || "获取验证码失败");
+      return;
+    }
+    showMsg(data.message || "验证码已发送", true);
+    document.getElementById("sms").focus();
+    startCountdown(60);
+  } catch { showMsg("网络异常，请重试"); }
+  finally { if (countdown <= 0) sendBtn.disabled = false; }
 });
 
 document.getElementById("login").addEventListener("click", async () => {
@@ -219,12 +243,15 @@ document.getElementById("login").addEventListener("click", async () => {
   const smsCode = document.getElementById("sms").value.trim();
   if (!/^1\\d{10}$/.test(phone)) { showMsg("请输入正确的手机号"); return; }
   if (!smsCode) { showMsg("请输入短信验证码"); return; }
-  document.getElementById("login").disabled = true;
-  const response = await post("/api/sms/login", { phone, smsCode });
-  const data = await response.json();
-  document.getElementById("login").disabled = false;
-  if (data.ticket) { done(data.ticket); return; }
-  showMsg(data.message || "登录失败");
+  const loginBtn = document.getElementById("login");
+  loginBtn.disabled = true;
+  try {
+    const response = await post("/api/sms/login", { phone, smsCode });
+    const data = await response.json();
+    if (data.ticket) { done(data.ticket); return; }
+    showMsg(data.message || "登录失败");
+  } catch { showMsg("网络异常，请重试"); }
+  finally { loginBtn.disabled = false; }
 });
 
 loadQr();
@@ -239,6 +266,8 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
     let server = null
     let timer = null
     const jars = new Map()
+    // 服务端短信冷却（BUG #76 加固）：客户端倒计时可被绕过，本地页面令牌拿到后也不能刷短信。
+    const smsCooldown = new Map()
     // 一次性页面令牌：防止本机其它页面 POST /api/ticket 抢注登录态（技能 P2 安全项）。
     const nonce = randomUUID()
     const finish = (error, value) => {
@@ -308,10 +337,17 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
           try { payload = JSON.parse(body || "{}") } catch {}
           try {
             if (url.pathname === "/api/sms/send") {
-              const json = await sendLoginSms(payload.phone)
+              const phone = String(payload.phone || "")
+              const last = smsCooldown.get(phone)
+              if (last && Date.now() - last < 60_000) {
+                reply(response, { ok: false, message: "发送过于频繁，请 60 秒后再试" })
+                return
+              }
+              const json = await sendLoginSms(phone)
               const status = String(json?.status ?? "")
               const message = String(json?.message ?? "")
               const ok = status === "20000" || status === "2000000"
+              if (ok) smsCooldown.set(phone, Date.now())
               const note = /register/i.test(message) ? "该手机号未注册，已按注册流程发送验证码（可能稍慢）" : "验证码已发送"
               reply(response, { ok, message: ok ? note : message || "获取验证码失败" })
               return

@@ -1,8 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import vm from "node:vm"
 import { KbotPlugin } from "../index.mjs"
-import { consumeChatStream } from "../src/harness.mjs"
+import { consumeChatStream, configureFetch } from "../src/harness.mjs"
 import { errorResponse, jsonCompletion } from "../src/protocol.mjs"
+import { uopAccessRequest } from "../src/uop.mjs"
+import { startLoginPage } from "../src/login-page.mjs"
+import { wsgEncrypt } from "../src/wsg.mjs"
 
 const CREDENTIAL = {
   nickname: "tester",
@@ -664,4 +668,146 @@ test("checkin 凭据为 JSON null 时返回 inactive 而非崩溃（BUG #70）",
   const { checkinStatus } = await import("../src/activity.mjs")
   const r = await checkinStatus(async () => ({ key: "null" }))
   assert.equal(r.outcome, "inactive")
+})
+
+test("uop 登录链路走宿主注入 fetch（BUG #71）", async () => {
+  const original = globalThis.fetch
+  let a = 0, b = 0
+  globalThis.fetch = async () => { a += 1; return new Response("Nx-invalid", { status: 200 }) }
+  configureFetch(async () => { b += 1; return new Response("Nx-invalid", { status: 200 }) })
+  try {
+    await uopAccessRequest({ method: "cas.test", utdid: "axT79t" }).catch(() => {})
+    assert.equal(a, 0, "登录链路不能用全局 fetch 绕过注入传输")
+    assert.equal(b, 1)
+  } finally {
+    configureFetch(null)
+    globalThis.fetch = original
+  }
+})
+
+test("uop 请求挂起有 20s 超时兜底，不永久挂住登录（BUG #72）", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const original = globalThis.fetch
+  globalThis.fetch = () => new Promise(() => {})
+  try {
+    const outcome = uopAccessRequest({ method: "cas.test", utdid: "axT79t" }).then(() => "resolved", (e) => e.message)
+    t.mock.timers.tick(20_000)
+    assert.match(await outcome, /超时/)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("额度接口 HTTP 401 非 JSON 体也标 expired，不误留坏账号（BUG #75）", async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/1/right/credit/usage")) return new Response("need login", { status: 401 })
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const r = await plugin.auth.usage(async () => freshAuth())
+    assert.equal(r.signIn, "expired")
+    assert.match(r.error, /401/)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+/** 起一个真实登录页服务，上游全 fake；返回 {url, nonce, pending, close}。 */
+async function loginPageFixture(upstream) {
+  const original = globalThis.fetch
+  globalThis.fetch = async (input, init) => {
+    const url = String(input?.url ?? input)
+    if (url.startsWith("http://127.0.0.1")) return original(input, init)
+    return upstream(url, init)
+  }
+  let url
+  const pending = startLoginPage({ open: false, timeoutMs: 15_000, onReady: (u) => { url = u } })
+  while (!url) await new Promise((r) => setTimeout(r, 10))
+  const html = await (await original(url)).text()
+  const nonce = html.match(/PAGE_NONCE\s*=\s*"([^"]+)"/)[1]
+  const post = (path, data) => original(`${url}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-page-nonce": nonce },
+    body: JSON.stringify(data),
+  }).then((r) => r.json())
+  return { url, html, nonce, pending, post, restore: () => { globalThis.fetch = original } }
+}
+
+test("登录页脚本：二维码过期不叠加轮询、网络异常按钮可恢复（BUG #73/#74）", async () => {
+  let tokenSeq = 0
+  const fx = await loginPageFixture(async (url) => {
+    if (url.includes("getTokenForQrcodeLogin")) {
+      tokenSeq += 1
+      return new Response(JSON.stringify({ data: { members: { token: "tok" + tokenSeq } } }), { status: 200, headers: { "set-cookie": "p=1" } })
+    }
+    if (url.includes("getServiceTicketByQrcodeToken")) {
+      const token = new URL(url).searchParams.get("token")
+      return new Response(JSON.stringify(token === "tok1" ? { status: 50004002 } : { status: 0 }), { status: 200 })
+    }
+    return new Response("{}", { status: 404 })
+  })
+  try {
+    const scripts = [...fx.html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+    const els = new Map()
+    const el = (id) => {
+      if (!els.has(id)) els.set(id, { id, style: {}, textContent: "", className: "", innerHTML: "", disabled: false, value: "", handlers: {}, classList: { toggle() {} }, addEventListener(t, f) { this.handlers[t] = f }, focus() {} })
+      return els.get(id)
+    }
+    const intervals = new Map()
+    let seq = 0
+    let smsFail = false
+    const context = vm.createContext({
+      document: { getElementById: el, querySelectorAll: () => [] },
+      fetch: (u, init) => {
+        const abs = new URL(u, fx.url).href
+        if (smsFail && abs.includes("/api/sms/send")) return Promise.reject(new Error("network down"))
+        return globalThis.fetch(abs, init)
+      },
+      setInterval: (fn, ms) => { seq += 1; intervals.set(seq, fn); return seq },
+      clearInterval: (id) => { intervals.delete(id) },
+      setTimeout, clearTimeout, console,
+    })
+    vm.runInContext(scripts[0], context)
+    vm.runInContext(scripts[1], context)
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(intervals.size, 1, "初始只应有一个轮询定时器")
+    // 手动触发一次轮询：tok1 过期 → loadQr 重载 → ���时器必须仍是单例
+    await [...intervals.values()][0]()
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(intervals.size, 1, "过期重载不得叠加轮询定时器")
+    assert.equal(tokenSeq, 2)
+    // 网络异常时「获取验证码」按钮必须恢复可用
+    smsFail = true
+    el("phone").value = "13800138000"
+    await el("send").handlers.click()
+    assert.equal(el("send").disabled, false, "网络异常后按钮不能永久卡死")
+    assert.match(el("msg").textContent, /网络异常/)
+    await fx.post("api/ticket", { ticket: "t" })
+    await fx.pending
+  } finally {
+    fx.restore()
+  }
+})
+
+test("短信发送有服务端 60s 冷却，绕过页面倒计时也刷不动（BUG #76）", async () => {
+  const fx = await loginPageFixture(async (url) => {
+    if (url.includes("wsg_access")) {
+      return new Response(wsgEncrypt(JSON.stringify({ status: "20000", message: "ok" })), { status: 200 })
+    }
+    return new Response("{}", { status: 404 })
+  })
+  try {
+    const first = await fx.post("api/sms/send", { phone: "13800138000" })
+    const second = await fx.post("api/sms/send", { phone: "13800138000" })
+    assert.equal(first.ok, true)
+    assert.equal(second.ok, false)
+    assert.match(second.message, /频繁/)
+    await fx.post("api/ticket", { ticket: "t" })
+    await fx.pending
+  } finally {
+    fx.restore()
+  }
 })

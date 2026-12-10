@@ -372,6 +372,8 @@ export async function KbotPlugin(_input, options) {
           headers: {},
           async fetch(input, init) {
             const request = input instanceof Request ? input : new Request(input, init)
+            // 客户端早已断开：任何路由都不再打上游（含目录发现），直接 499。
+            if (request.signal?.aborted) return errorResponse("客户端已取消", 499)
             const url = new URL(request.url)
             // 有些 SDK 会先探 /models 做能力发现：给一份 OpenAI 形状的目录，别让它 404 后判定渠道不可用。
             if (/\/models$/.test(url.pathname)) {
@@ -558,7 +560,8 @@ export async function KbotPlugin(_input, options) {
             // 宿主取消不是上游失败：不写失败缓存，直接把取消抛回去。
             if (signal?.aborted) throw error
             // 读不到额度 ≠ 账号坏：只有真实鉴权失败才标 expired，其余保留账号（技能 P4.3）。
-            const expired = isAuthFailure(error?.message)
+            // HTTP 401 本身就是鉴权失败，哪怕响应体不是可识别文案（BUG #75）。
+            const expired = isAuthFailure(error?.message) || error?.status === 401
             // 失败时保留上一次的窗口值，避免卡片在抖动时闪成空白（契约 §P4.3 失败短缓存）。
             const value = {
               error: String(error?.message || error),

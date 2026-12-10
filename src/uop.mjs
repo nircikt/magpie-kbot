@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { uopSign } from "./signer.mjs"
 import { wsgDecrypt, wsgEncrypt } from "./wsg.mjs"
+import { httpFetch, withTimeout } from "./harness.mjs"
 
 const ACCESS_URL = "https://access-open.quark.cn/wsg_access"
 const CLIENT_ID = "533"
@@ -49,11 +50,20 @@ export async function uopAccessRequest({ method, utdid, params = {} }) {
     ...params,
   }
   const signed = { ...base, sign: uopSign(base) }
-  const response = await fetch(ACCESS_URL, {
-    method: "POST",
-    headers: { "content-type": "text/plain", "user-agent": USER_AGENT },
-    body: wsgEncrypt(uopQuery(signed)),
-  })
+  // 契约铁律 3：走宿主注入 fetch（BUG #71）；20s 超时兜底，上游挂起不能把登录流程永久挂住（BUG #72）。
+  const controller = new AbortController()
+  const response = await withTimeout(
+    httpFetch(ACCESS_URL, {
+      method: "POST",
+      headers: { "content-type": "text/plain", "user-agent": USER_AGENT },
+      body: wsgEncrypt(uopQuery(signed)),
+      signal: controller.signal,
+    }),
+    20_000,
+    "WSG 通道请求超时（20000ms）",
+    504,
+    controller,
+  )
   const text = await response.text()
   if (!text.startsWith("Nx")) throw new Error(text.slice(0, 200) || `WSG 通道返回 HTTP ${response.status}`)
   try { return JSON.parse(wsgDecrypt(text.trim())) } catch { throw new Error("WSG 响应无法解析") }

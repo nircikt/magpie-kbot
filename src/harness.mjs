@@ -18,7 +18,7 @@ let injectedFetch = null
 export function configureFetch(fn) {
   injectedFetch = typeof fn === "function" ? fn : null
 }
-const httpFetch = (...args) => (injectedFetch ?? globalThis.fetch)(...args)
+export const httpFetch = (...args) => (injectedFetch ?? globalThis.fetch)(...args)
 const META_MS = 20_000
 // 非流式请求的整体上限：慢速滴流（每帧间隔小于空闲阈值）不会触发看门狗，只能靠总时长兜底。
 const TOTAL_MS = 600_000
@@ -42,7 +42,7 @@ export function isInsufficient(text) {
  * 上游挂起兜底：Promise.race 实现，不依赖会被宿主吞掉的 AbortSignal（陷阱 #91）。
  * 超时时主动 abort 底层 controller：只 race 不 abort 会让已超时的请求继续占用连接和额度（BUG #57）。
  */
-async function withTimeout(promise, ms, message, status = 504, controller) {
+export async function withTimeout(promise, ms, message, status = 504, controller) {
   let timer
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
@@ -426,6 +426,11 @@ export async function readUsage(account, { signal } = {}) {
     usageController,
   )
   const text = await response.text()
+  // HTTP 层失败必须带真实状态码抛出（BUG #75）：401 非 JSON 体原先被当「响应无法解析」，
+  // 鉴权失效被误标 kept，用户卡在坏账号上。
+  if (!response.ok) {
+    throw Object.assign(new Error(`额度请求失败 HTTP ${response.status}：${text.slice(0, 120)}`), { status: response.status })
+  }
   let plain = text
   try { plain = wsgDecrypt(text) } catch {}
   let json
