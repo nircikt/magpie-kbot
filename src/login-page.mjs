@@ -66,7 +66,7 @@ function qrPoll(token, jar) {
   }).then((response) => response.json())
 }
 
-function pageHtml() {
+function pageHtml(nonce) {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -134,6 +134,8 @@ function pageHtml() {
 </div>
 <script>${QR_LIB}</script>
 <script>
+const PAGE_NONCE = ${JSON.stringify(nonce)};
+const post = (path, data) => fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-page-nonce": PAGE_NONCE }, body: JSON.stringify(data) });
 const msg = document.getElementById("msg");
 const qrTip = document.getElementById("qr-tip");
 const sendBtn = document.getElementById("send");
@@ -144,7 +146,7 @@ function showMsg(text, ok) { msg.textContent = text || ""; msg.className = ok ? 
 function done(ticket) {
   document.getElementById("form-area").style.display = "none";
   document.getElementById("done").style.display = "block";
-  fetch("/api/ticket", { method: "POST", body: JSON.stringify({ ticket }) });
+  post("/api/ticket", { ticket });
 }
 
 document.querySelectorAll(".tabs button").forEach((button) => button.addEventListener("click", () => {
@@ -200,7 +202,7 @@ sendBtn.addEventListener("click", async () => {
   const phone = document.getElementById("phone").value.trim();
   if (!/^1\\d{10}$/.test(phone)) { showMsg("请输入正确的手机号"); return; }
   sendBtn.disabled = true;
-  const response = await fetch("/api/sms/send", { method: "POST", body: JSON.stringify({ phone }) });
+  const response = await post("/api/sms/send", { phone });
   const data = await response.json();
   if (!data.ok) {
     sendBtn.disabled = false;
@@ -218,7 +220,7 @@ document.getElementById("login").addEventListener("click", async () => {
   if (!/^1\\d{10}$/.test(phone)) { showMsg("请输入正确的手机号"); return; }
   if (!smsCode) { showMsg("请输入短信验证码"); return; }
   document.getElementById("login").disabled = true;
-  const response = await fetch("/api/sms/login", { method: "POST", body: JSON.stringify({ phone, smsCode }) });
+  const response = await post("/api/sms/login", { phone, smsCode });
   const data = await response.json();
   document.getElementById("login").disabled = false;
   if (data.ticket) { done(data.ticket); return; }
@@ -237,6 +239,8 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
     let server = null
     let timer = null
     const jars = new Map()
+    // 一次性页面令牌：防止本机其它页面 POST /api/ticket 抢注登录态（技能 P2 安全项）。
+    const nonce = randomUUID()
     const finish = (error, value) => {
       if (settled) return
       settled = true
@@ -252,7 +256,7 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
       const url = new URL(request.url, "http://127.0.0.1")
       if (url.pathname === "/") {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
-        response.end(pageHtml())
+        response.end(pageHtml(nonce))
         return
       }
       if (url.pathname === "/api/qr") {
@@ -274,6 +278,16 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
         return
       }
       if (request.method === "POST") {
+        // 只接受本次登录页发出的请求：一次性 nonce + 同源校验。
+        const port = server?.address()?.port
+        const allowed = port ? new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]) : new Set()
+        const origin = String(request.headers.origin || "")
+        const referer = String(request.headers.referer || "")
+        const sameOrigin = [...allowed].some((base) => origin === base || referer.startsWith(`${base}/`))
+        if (request.headers["x-page-nonce"] !== nonce || !sameOrigin) {
+          reply(response, { message: "来源未授权" }, 403)
+          return
+        }
         let body = ""
         request.on("data", (chunk) => { body += chunk })
         request.on("end", async () => {

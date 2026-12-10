@@ -8,6 +8,9 @@ export function sseHeaders() {
   }
 }
 
+/**
+ * 统一 chunk 编码。delta 原样透传，因此 tool_calls / reasoning 帧不会被丢弃。
+ */
 export function encodeChunk(id, model, { delta = {}, finishReason = null } = {}) {
   const payload = {
     id,
@@ -23,13 +26,15 @@ export function encodeDone() {
   return "data: [DONE]\n\n"
 }
 
-export function jsonCompletion(id, model, text, usage) {
+export function jsonCompletion(id, model, text, usage, toolCalls) {
+  const message = { role: "assistant", content: text || (toolCalls?.length ? null : "") }
+  if (toolCalls?.length) message.tool_calls = toolCalls
   return {
     id,
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model,
-    choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
+    choices: [{ index: 0, message, finish_reason: toolCalls?.length ? "tool_calls" : "stop" }],
     // 上游 SSE 最后一帧带真实 usage；缺失时才回退 0，不再无条件写死。
     usage: normalizeUsage(usage),
   }
@@ -65,9 +70,19 @@ export function newCompletionId() {
   return `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`
 }
 
-export function errorResponse(message, status = 502) {
-  return new Response(JSON.stringify({ error: { message: String(message), type: "provider_error" } }), {
+/**
+ * 错误响应统一出口。
+ * - status：真实 HTTP 状态码（绝不用 200 承载错误）
+ * - signIn："expired" 表示账号需重登；"kept" 表示保留账号（额度读不到/上游抖动）
+ * - retryAfter：429 必带，避免网关指数重试放大成挂死
+ */
+export function errorResponse(message, status = 502, { signIn, retryAfter, type = "provider_error" } = {}) {
+  const headers = { "content-type": "application/json; charset=utf-8" }
+  if (signIn) headers["x-magpie-sign-in"] = signIn
+  if (retryAfter != null) headers["retry-after"] = String(retryAfter)
+  else if (status === 429) headers["retry-after"] = "5"
+  return new Response(JSON.stringify({ error: { message: String(message), type } }), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers,
   })
 }

@@ -10,12 +10,36 @@ const HARNESS_ORIGIN = new URL(PROVIDER.api).origin
 const MEMBER_ORIGIN = PROVIDER.memberApi.replace(/\/+$/, "")
 const BIZ_ID = "ai_browser"
 
+const TTFB_MS = 45_000
+const IDLE_MS = 60_000
+const META_MS = 20_000
+
 // 真实上游用这些文案表示登录态失效；命中后宿主应标 signIn:expired 让用户重登。
 // 网络层失败（超时/ECONNREFUSED/代理错）绝不在此列，避免误标（KNOWN_ISSUES 陷阱 #84/#85）。
 const AUTH_FAILURE_RE = /签名验证失败|鉴权失败|缺失\s*utdid|need\s*login|登录态|登录已失效|登录已过期|AUTH_FAILED|NEED_LOGIN|token.{0,12}(expired|invalid)|未登录/i
 
+// 额度/余额耗尽类文案：这类 429 不该被网关指数重试，否则会放大成 30–50s 挂死（技能 A3）。
+const INSUFFICIENT_RE = /余额不足|积分不足|额度不足|次数不足|insufficient|exceeded.{0,20}(quota|credit)|quota.{0,10}exceeded|credit.{0,10}exceeded/i
+
 export function isAuthFailure(text) {
   return AUTH_FAILURE_RE.test(String(text ?? ""))
+}
+
+export function isInsufficient(text) {
+  return INSUFFICIENT_RE.test(String(text ?? ""))
+}
+
+/** 上游挂起兜底：Promise.race 实现，不依赖会被宿主吞掉的 AbortSignal（陷阱 #91）。 */
+async function withTimeout(promise, ms, message, status = 504) {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(message), { status })), ms)
+  })
+  try {
+    return await Promise.race([promise, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export function wgOf(account) {
@@ -75,7 +99,7 @@ function signedHeaders(account, { sign, timestamp, accept }) {
   }
 }
 
-function chatRequestBody({ model, messages, stream, extra }) {
+function chatRequestBody({ model, messages, stream, extra, sessionId }) {
   const now = Date.now()
   const requestId = randomUUID()
   return {
@@ -86,7 +110,7 @@ function chatRequestBody({ model, messages, stream, extra }) {
       stream,
       stream_options: { include_usage: true },
       store: false,
-      session_id: randomUUID(),
+      session_id: sessionId || randomUUID(),
       query_id: randomUUID(),
       job_id: "",
       task_id: "",
@@ -131,9 +155,13 @@ export function parseErrorPayload(text) {
 export async function listModels(account) {
   const requestId = randomUUID()
   const request = signRequest({ method: "GET", path: HARNESS_MODELS_PATH, ut: account.utdId, bizId: BIZ_ID, reqId: requestId })
-  const response = await fetch(`${HARNESS_ORIGIN}${HARNESS_MODELS_PATH}?${accountQuery(account, requestId)}`, {
-    headers: signedHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "application/json" }),
-  })
+  const response = await withTimeout(
+    fetch(`${HARNESS_ORIGIN}${HARNESS_MODELS_PATH}?${accountQuery(account, requestId)}`, {
+      headers: signedHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "application/json" }),
+    }),
+    META_MS,
+    `模型目录请求超时（${META_MS}ms）`,
+  )
   const text = await response.text()
   let json
   try { json = JSON.parse(text) } catch { throw new Error(`模型目录响应无法解析：${text.slice(0, 120)}`) }
@@ -156,33 +184,30 @@ export async function listModels(account) {
  * 关键点——鉴权/签名/业务错误必须在构造 Response 之前抛出，
  * 否则流式 loader 一旦返回 200 就只能把错误当正文吞掉（BUG：上游错误被伪装成模型回复）。
  */
-export async function openChatStream(account, { model, messages, extra = {}, signal, timeoutMs } = {}) {
-  const { requestId, body } = chatRequestBody({ model, messages, stream: true, extra })
+export async function openChatStream(account, { model, messages, extra = {}, signal, timeoutMs, sessionId } = {}) {
+  const { requestId, body } = chatRequestBody({ model, messages, stream: true, extra, sessionId })
   const bodyText = JSON.stringify(body)
   const request = signRequest({ method: "POST", path: HARNESS_CHAT_PATH, ut: account.utdId, bizId: BIZ_ID, reqId: requestId, bodyText })
+  const budget = Number(timeoutMs) > 0 ? Number(timeoutMs) : TTFB_MS
   // 首字节超时：上游挂起不能无限等。用 Promise.race 而非 AbortSignal.timeout，
   // 因为 magpie 宿主传入的 fetchImpl 会吞 signal（KNOWN_ISSUES 陷阱 #91）。
-  const budget = Number(timeoutMs) > 0 ? Number(timeoutMs) : 45_000
-  let timer
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(Object.assign(new Error(`上游首字节超时（${budget}ms）`), { status: 504 })), budget)
-  })
   const fetchPromise = fetch(`${HARNESS_ORIGIN}${HARNESS_CHAT_PATH}?${accountQuery(account, requestId)}`, {
     method: "POST",
     headers: signedHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "text/event-stream" }),
     body: bodyText,
     signal,
   })
-  let response
-  try {
-    response = await Promise.race([fetchPromise, timeout])
-  } finally {
-    clearTimeout(timer)
-  }
+  const response = await withTimeout(fetchPromise, budget, `上游首字节超时（${budget}ms）`)
   if (!response.ok) {
     const text = await response.text().catch(() => "")
     const err = parseErrorPayload(text) || new Error(`请求失败 HTTP ${response.status}：${text.slice(0, 200)}`)
     err.status = err.status || response.status
+    // 429 带余额不足文案时标记出来，上层据此加 Retry-After 并阻止指数重试。
+    if (response.status === 429) {
+      err.status = 429
+      err.retryAfter = Number(response.headers.get("retry-after")) || 5
+      err.insufficient = isInsufficient(text)
+    }
     throw err
   }
   const contentType = response.headers.get("content-type") || ""
@@ -195,45 +220,93 @@ export async function openChatStream(account, { model, messages, extra = {}, sig
   return response
 }
 
-/** 第二阶段：消费 SSE 流，逐 delta 回调，返回 usage。 */
-export async function consumeChatStream(response, { onDelta, signal } = {}) {
+/**
+ * 第二阶段：消费 SSE 流。
+ * - onFrame(delta)：原始 delta 透传（含 tool_calls / reasoning，绝不丢帧）
+ * - onDelta(text)：仅正文便利回调
+ * - 空闲看门狗：首字节之后上游挂起会按 504 中断，不会永久占用连接（技能 C4）
+ * 返回 { usage, finishReason, toolCalls, text }
+ */
+export async function consumeChatStream(response, { onFrame, onDelta, signal, idleMs } = {}) {
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
+  const budget = Number(idleMs) > 0 ? Number(idleMs) : IDLE_MS
   let buffer = ""
   let usage = null
+  let finishReason = null
+  let text = ""
+  const toolCalls = new Map()
   let finished = false
-  while (!finished) {
-    if (signal?.aborted) break
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    let index
-    while ((index = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, index).trim()
-      buffer = buffer.slice(index + 1)
-      if (!line.startsWith("data:")) continue
-      const payload = line.slice(5).trim()
-      if (payload === "[DONE]") { finished = true; break }
-      let frame
-      try { frame = JSON.parse(payload) } catch { continue }
-      if (frame.errorCode || frame.error) {
-        const msg = frame.errorMsg || frame.error?.message || `上游错误 ${frame.errorCode}`
-        const err = new Error(msg)
-        if (isAuthFailure(msg)) { err.status = 401; err.signIn = "expired" }
-        throw err
-      }
-      if (frame.usage) usage = frame.usage
-      const delta = frame.choices?.[0]?.delta?.content
-      if (delta) onDelta?.(delta)
-    }
+
+  // 只由「收到真实数据帧」续期；keepalive/空行不续期，避免假活。
+  const read = () => {
+    let timer
+    const idle = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reader.cancel().catch(() => {})
+        reject(Object.assign(new Error(`上游流空闲超时（${budget}ms）`), { status: 504 }))
+      }, budget)
+    })
+    return Promise.race([reader.read(), idle]).finally(() => clearTimeout(timer))
   }
-  return { usage }
+
+  try {
+    while (!finished) {
+      if (signal?.aborted) break
+      const { done, value } = await read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let index
+      while ((index = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, index).replace(/\r$/, "").trim()
+        buffer = buffer.slice(index + 1)
+        if (!line || line.startsWith(":") || !line.startsWith("data:")) continue
+        const payload = line.slice(5).trim()
+        if (payload === "[DONE]") { finished = true; break }
+        let frame
+        try { frame = JSON.parse(payload) } catch { continue }
+        if (frame.errorCode || frame.error) {
+          const msg = frame.errorMsg || frame.error?.message || `上游错误 ${frame.errorCode}`
+          const err = new Error(msg)
+          if (isAuthFailure(msg)) { err.status = 401; err.signIn = "expired" }
+          throw err
+        }
+        if (frame.usage) usage = frame.usage
+        const choice = frame.choices?.[0]
+        if (choice?.finish_reason && choice.finish_reason !== "null") finishReason = choice.finish_reason
+        const delta = choice?.delta
+        if (!delta) continue
+        if (Array.isArray(delta.tool_calls)) {
+          for (const call of delta.tool_calls) {
+            const slot = Number(call?.index) || 0
+            const current = toolCalls.get(slot) || { id: "", type: "function", function: { name: "", arguments: "" } }
+            if (call.id) current.id = call.id
+            if (call.type) current.type = call.type
+            if (call.function?.name) current.function.name += call.function.name
+            if (call.function?.arguments) current.function.arguments += call.function.arguments
+            toolCalls.set(slot, current)
+          }
+        }
+        if (typeof delta.content === "string" && delta.content) {
+          text += delta.content
+          if (!onFrame) onDelta?.(delta.content)
+        }
+        onFrame?.(delta)
+      }
+    }
+  } finally {
+    try { reader.releaseLock() } catch {}
+  }
+  const assembled = toolCalls.size
+    ? [...toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => call)
+    : null
+  return { usage, finishReason, toolCalls: assembled, text }
 }
 
 /** 兼容旧调用方：一次性打开 + 消费。 */
 export async function chat(account, opts) {
   const response = await openChatStream(account, opts)
-  return consumeChatStream(response, opts)
+  return consumeChatStream(response, { onDelta: opts.onDelta, idleMs: opts.idleMs })
 }
 
 /**
@@ -260,17 +333,21 @@ export async function readUsage(account) {
     _ch: "home",
     fetch_identity: "true",
   })
-  const response = await fetch(`${MEMBER_ORIGIN}/1/right/credit/usage?${query}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-u-content-encoding": "wg",
-      origin: WEBSITE,
-      referer: `${WEBSITE}/`,
-      "user-agent": "Mozilla/5.0 QuarkPC/7.6.0.1089",
-    },
-    body: wsgEncrypt("{}"),
-  })
+  const response = await withTimeout(
+    fetch(`${MEMBER_ORIGIN}/1/right/credit/usage?${query}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-u-content-encoding": "wg",
+        origin: WEBSITE,
+        referer: `${WEBSITE}/`,
+        "user-agent": "Mozilla/5.0 QuarkPC/7.6.0.1089",
+      },
+      body: wsgEncrypt("{}"),
+    }),
+    META_MS,
+    `额度请求超时（${META_MS}ms）`,
+  )
   const text = await response.text()
   let plain = text
   try { plain = wsgDecrypt(text) } catch {}
