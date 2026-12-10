@@ -12,6 +12,13 @@ const BIZ_ID = "ai_browser"
 
 const TTFB_MS = 45_000
 const IDLE_MS = 60_000
+
+// 契约铁律 3：优先用宿主注入的 options.fetch（便于测试/自定义传输），未注入时回落全局 fetch。
+let injectedFetch = null
+export function configureFetch(fn) {
+  injectedFetch = typeof fn === "function" ? fn : null
+}
+const httpFetch = (...args) => (injectedFetch ?? globalThis.fetch)(...args)
 const META_MS = 20_000
 // 非流式请求的整体上限：慢速滴流（每帧间隔小于空闲阈值）不会触发看门狗，只能靠总时长兜底。
 const TOTAL_MS = 600_000
@@ -31,17 +38,28 @@ export function isInsufficient(text) {
   return INSUFFICIENT_RE.test(String(text ?? ""))
 }
 
-/** 上游挂起兜底：Promise.race 实现，不依赖会被宿主吞掉的 AbortSignal（陷阱 #91）。 */
-async function withTimeout(promise, ms, message, status = 504) {
+/**
+ * 上游挂起兜底：Promise.race 实现，不依赖会被宿主吞掉的 AbortSignal（陷阱 #91）。
+ * 超时时主动 abort 底层 controller：只 race 不 abort 会让已超时的请求继续占用连接和额度（BUG #57）。
+ */
+async function withTimeout(promise, ms, message, status = 504, controller) {
   let timer
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(Object.assign(new Error(message), { status })), ms)
+    timer = setTimeout(() => {
+      try { controller?.abort() } catch {}
+      reject(Object.assign(new Error(message), { status }))
+    }, ms)
   })
   try {
     return await Promise.race([promise, timeout])
   } finally {
     clearTimeout(timer)
   }
+}
+
+/** 把宿主 signal 与内部超时 controller 合并；宿主不传 signal 时直接返回内部 signal。 */
+function mergeSignal(signal, controller) {
+  return signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
 }
 
 export function wgOf(account) {
@@ -157,12 +175,16 @@ export function parseErrorPayload(text) {
 export async function listModels(account) {
   const requestId = randomUUID()
   const request = signRequest({ method: "GET", path: HARNESS_MODELS_PATH, ut: account.utdId, bizId: BIZ_ID, reqId: requestId })
+  const modelsController = new AbortController()
   const response = await withTimeout(
-    fetch(`${HARNESS_ORIGIN}${HARNESS_MODELS_PATH}?${accountQuery(account, requestId)}`, {
+    httpFetch(`${HARNESS_ORIGIN}${HARNESS_MODELS_PATH}?${accountQuery(account, requestId)}`, {
       headers: signedHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "application/json" }),
+      signal: modelsController.signal,
     }),
     META_MS,
     `模型目录请求超时（${META_MS}ms）`,
+    504,
+    modelsController,
   )
   const text = await response.text()
   let json
@@ -193,13 +215,15 @@ export async function openChatStream(account, { model, messages, extra = {}, sig
   const budget = Number(timeoutMs) > 0 ? Number(timeoutMs) : TTFB_MS
   // 首字节超时：上游挂起不能无限等。用 Promise.race 而非 AbortSignal.timeout，
   // 因为 magpie 宿主传入的 fetchImpl 会吞 signal（KNOWN_ISSUES 陷阱 #91）。
-  const fetchPromise = fetch(`${HARNESS_ORIGIN}${HARNESS_CHAT_PATH}?${accountQuery(account, requestId)}`, {
+  // 内部 controller 保证 TTFB 超时时真正断开上游连接，宿主 signal 也并入（取消/超时任一触发即 abort）。
+  const ttfbController = new AbortController()
+  const fetchPromise = httpFetch(`${HARNESS_ORIGIN}${HARNESS_CHAT_PATH}?${accountQuery(account, requestId)}`, {
     method: "POST",
     headers: signedHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "text/event-stream" }),
     body: bodyText,
-    signal,
+    signal: mergeSignal(signal, ttfbController),
   })
-  const response = await withTimeout(fetchPromise, budget, `上游首字节超时（${budget}ms）`)
+  const response = await withTimeout(fetchPromise, budget, `上游首字节超时（${budget}ms）`, 504, ttfbController)
   if (!response.ok) {
     const text = await response.text().catch(() => "")
     const err = parseErrorPayload(text) || new Error(`请求失败 HTTP ${response.status}：${text.slice(0, 200)}`)
@@ -245,24 +269,38 @@ export async function consumeChatStream(response, { onFrame, onDelta, signal, id
   // 上游读到 EOF 才算排干；提前 [DONE]/中止时必须 cancel，否则这条连接不会还给连接池。
   let drained = false
 
-  // 只由「收到真实数据帧」续期；keepalive/空行不续期，避免假活。
-  // 每次等待取 min(空闲预算, 总时长剩余)：慢速滴流既不会触发空闲看门狗，也要被总时长截断。
+  // 空闲看门狗只由「真实 data: 帧」续期：keepalive/注释/空行不续期，避免假活（契约 C4）。
+  // lastDataAt 记录最后一次真实数据时刻；每次等待取 min(空闲剩余, 总时长剩余)。
+  let lastDataAt = Date.now()
+  const timeoutError = (totalRemaining, idleRemaining) => {
+    const message = totalRemaining <= idleRemaining ? `上游总时长超时（${total}ms）` : `上游流空闲超时（${budget}ms）`
+    return Object.assign(new Error(message), { status: 504 })
+  }
   const read = () => {
-    const remaining = deadline ? deadline - Date.now() : Infinity
-    if (remaining <= 0) {
-      reader.cancel().catch(() => {})
-      return Promise.reject(Object.assign(new Error(`上游总时长超时（${total}ms）`), { status: 504 }))
-    }
-    const wait = Math.min(budget, remaining)
+    const now = Date.now()
+    const totalRemaining = deadline ? deadline - now : Infinity
+    const idleRemaining = budget - (now - lastDataAt)
+    const wait = Math.min(idleRemaining, totalRemaining)
+    if (wait <= 0) return Promise.reject(timeoutError(totalRemaining, idleRemaining))
     let timer
+    let onAbort
+    // 超时只 reject、绝不在此 cancel：cancel 会把挂起的 read() 以 {done:true} 解决，
+    // 让 Promise.race 抢先拿到正常 EOF，超时错误永远不生效（BUG #52：错误被伪装成空成功）。
     const slow = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        reader.cancel().catch(() => {})
-        const message = wait < budget ? `上游总时长超时（${total}ms）` : `上游流空闲超时（${budget}ms）`
-        reject(Object.assign(new Error(message), { status: 504 }))
-      }, wait)
+      timer = setTimeout(() => reject(timeoutError(totalRemaining, idleRemaining)), wait)
     })
-    return Promise.race([reader.read(), slow]).finally(() => clearTimeout(timer))
+    // 宿主取消则相反：主动 cancel 让 read() 以 done 结束，循环保留已收数据后退出。
+    if (signal) {
+      if (signal.aborted) reader.cancel().catch(() => {})
+      else {
+        onAbort = () => reader.cancel().catch(() => {})
+        signal.addEventListener("abort", onAbort, { once: true })
+      }
+    }
+    return Promise.race([reader.read(), slow]).finally(() => {
+      clearTimeout(timer)
+      if (onAbort) signal.removeEventListener("abort", onAbort)
+    })
   }
 
   try {
@@ -272,7 +310,8 @@ export async function consumeChatStream(response, { onFrame, onDelta, signal, id
         throw Object.assign(new Error(`上游总时长超时（${total}ms）`), { status: 504 })
       }
       const { done, value } = await read()
-      if (done) { drained = true; break }
+      // 取消导致的 done 不算排干，finally 仍会 cancel 释放连接。
+      if (done) { if (!signal?.aborted) drained = true; break }
       buffer += decoder.decode(value, { stream: true })
       let index
       while ((index = buffer.indexOf("\n")) >= 0) {
@@ -280,6 +319,7 @@ export async function consumeChatStream(response, { onFrame, onDelta, signal, id
         buffer = buffer.slice(index + 1)
         if (!line || line.startsWith(":") || !line.startsWith("data:")) continue
         const payload = line.slice(5).trim()
+        lastDataAt = Date.now()
         if (payload === "[DONE]") { finished = true; break }
         let frame
         try { frame = JSON.parse(payload) } catch { continue }
@@ -315,6 +355,9 @@ export async function consumeChatStream(response, { onFrame, onDelta, signal, id
         onFrame?.(delta)
       }
     }
+  } catch (error) {
+    // 宿主取消优先于超时：取消与看门狗竞态时保留已收数据正常返回，不把 504 抛给已断开的客户端。
+    if (!signal?.aborted) throw error
   } finally {
     // 提前 [DONE]/中止/抛错时排空或作废底层 body，避免每条请求漏一条连接。
     if (!drained) { try { await reader.cancel() } catch {} }
@@ -331,6 +374,9 @@ export async function chat(account, opts) {
   const response = await openChatStream(account, opts)
   return consumeChatStream(response, {
     onDelta: opts.onDelta,
+    // signal 必须一并透传：宿主取消/客户端断开后要能中止消费并释放连接，
+    // 否则非流式请求只能等上游读完或总时长超时（BUG #51）。
+    signal: opts.signal,
     idleMs: opts.idleMs,
     totalMs: opts.totalMs || TOTAL_MS,
   })
@@ -345,7 +391,7 @@ export async function readCreditActivity(account) {
   return data
 }
 
-export async function readUsage(account) {
+export async function readUsage(account, { signal } = {}) {
   const wg = wgOf(account)
   const query = new URLSearchParams({
     fr: "win",
@@ -360,8 +406,9 @@ export async function readUsage(account) {
     _ch: "home",
     fetch_identity: "true",
   })
+  const usageController = new AbortController()
   const response = await withTimeout(
-    fetch(`${MEMBER_ORIGIN}/1/right/credit/usage?${query}`, {
+    httpFetch(`${MEMBER_ORIGIN}/1/right/credit/usage?${query}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -371,9 +418,12 @@ export async function readUsage(account) {
         "user-agent": "Mozilla/5.0 QuarkPC/7.6.0.1089",
       },
       body: wsgEncrypt("{}"),
+      signal: mergeSignal(signal, usageController),
     }),
     META_MS,
     `额度请求超时（${META_MS}ms）`,
+    504,
+    usageController,
   )
   const text = await response.text()
   let plain = text

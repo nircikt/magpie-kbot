@@ -13,6 +13,8 @@ const CREDENTIAL = {
   vcode: "123",
 }
 const AUTH = { key: JSON.stringify(CREDENTIAL) }
+// 模型目录缓存跨实例共享，需要独立目录的用例用唯一账号，避免命中别的用例缓存。
+const freshAuth = () => ({ key: JSON.stringify({ ...CREDENTIAL, utdId: `t-${Math.random().toString(36).slice(2)}` }) })
 
 const MODELS_JSON = JSON.stringify({
   success: true,
@@ -78,6 +80,207 @@ test("能力声明：toolcall=true，output 五类布尔写全，free 明确", a
     assert.equal(typeof row.capabilities.input[key], "boolean", `input.${key} 必须显式布尔`)
   }
   assert.equal(row.free, false)
+})
+
+test("非流式 chat 透传 signal：宿主取消后中止消费并释放连接", async () => {
+  // 模拟上游永不结束的流：只有收到 signal 中止才可能提前返回。
+  let cancelled = false
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"a"}}]}\n\n'))
+    },
+    cancel() { cancelled = true },
+  })
+  const abort = new AbortController()
+  const task = consumeChatStream(new Response(stream, { status: 200 }), { signal: abort.signal, idleMs: 60_000 })
+  setTimeout(() => abort.abort(), 40)
+  const result = await task
+  assert.equal(cancelled, true, "中止后必须 cancel 底层流，否则连接泄漏")
+  assert.equal(result.text, "a", "中止前已收到的正文应保留")
+})
+
+test("空闲看门狗超时必须抛 504，不能 cancel 抢先转成空成功（BUG #52）", async () => {
+  // 上游只发头、正文永不来：idle 超时必须 reject，而不是 resolve 空文本。
+  const stream = new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n')) },
+  })
+  await assert.rejects(
+    () => consumeChatStream(new Response(stream, { status: 200 }), { idleMs: 80 }),
+    (err) => err.status === 504 && /空闲超时/.test(err.message),
+  )
+})
+
+test("keepalive 注释行不续期空闲看门狗（BUG #53）", async () => {
+  let stop = false
+  const stream = new ReadableStream({
+    start(c) {
+      const tick = () => { if (stop) return; c.enqueue(new TextEncoder().encode(": keepalive\n\n")); setTimeout(tick, 20) }
+      tick()
+    },
+    cancel() { stop = true },
+  })
+  const t0 = Date.now()
+  await assert.rejects(
+    () => consumeChatStream(new Response(stream, { status: 200 }), { idleMs: 80 }),
+    (err) => err.status === 504,
+  )
+  stop = true
+  assert.ok(Date.now() - t0 < 1000, "keepalive 不能把看门狗无限续期")
+})
+
+test("模型行顶层带 toolcall 与 tool_call（契约 §P4.2，BUG #54）", async () => {
+  const plugin = await KbotPlugin()
+  const map = await plugin.provider.models({}, { auth: null })
+  const row = Object.values(map)[0]
+  assert.equal(row.toolcall, true, "动态行顶层 toolcall")
+  assert.equal(row.tool_call, true, "静态行顶层 tool_call")
+  assert.equal(row.capabilities.toolcall, true)
+})
+
+test("上游空目录视为失败：打 fellBack 标记 + 短 TTL（BUG #55）", async () => {
+  const FELL = Symbol.for("magpie.fellBack")
+  const orig = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/harness/models")) return new Response(JSON.stringify({ success: true, data: { models: [] } }), { status: 200 })
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const auth = { key: JSON.stringify({ utdId: "audit-empty", userId: "u-empty", nickname: "n" }) }
+    const map = await plugin.provider.models({}, { auth })
+    assert.equal(map[FELL], true, "空目录兜底必须打 fellBack，宿主才会继续重试")
+  } finally { globalThis.fetch = orig }
+})
+
+test("额度字段为 null/空串时省略 used/resetsAt，不填 0（BUG #56）", async () => {
+  const orig = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/1/right/credit/usage")) {
+      return new Response(JSON.stringify({ code: 0, data: {
+        five_hours: { limit: "540", remaining: null, used: null, reset_at: null, available: true },
+        week: { limit: "1200", remaining: "", used: "", reset_at: "", available: true },
+      } }), { status: 200 })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const result = await plugin.auth.usage(async () => AUTH)
+    // remaining/used 全 null/空 → 两个窗口都无有效数据，应被跳过而非产出 used:0/resetsAt:0
+    for (const w of result.windows) {
+      assert.notEqual(w.used, 0, "null/空串不能变成 used:0")
+      assert.notEqual(w.resetsAt, 0, "null/空串不能变成 resetsAt:0（1970 倒计时）")
+    }
+  } finally { globalThis.fetch = orig }
+})
+
+test("usage 接收 signal：宿主取消后立即结束，不等 20s 额度超时（BUG #60）", async () => {
+  const orig = globalThis.fetch
+  // 额度接口永不应答，只有 signal 能让它结束。
+  globalThis.fetch = async (input, init) => new Promise((_, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })))
+  })
+  try {
+    const plugin = await KbotPlugin()
+    const abort = new AbortController()
+    const t0 = Date.now()
+    const task = plugin.auth.usage(async () => AUTH, {}, { signal: abort.signal })
+    setTimeout(() => abort.abort(), 40)
+    // 取消时 usage 会把取消错误抛回宿主（不是静默返回空窗口）。
+    await task.catch(() => {})
+    assert.ok(Date.now() - t0 < 3000, "signal 必须真正中止额度请求，不能等 20s 超时")
+  } finally { globalThis.fetch = orig }
+})
+
+test("usage 成功缓存 60s：连续两次读只打一次上游（BUG #61）", async () => {
+  const orig = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/1/right/credit/usage")) {
+      calls += 1
+      return new Response(JSON.stringify({ code: 0, data: { five_hours: { limit: "540", used: "100", remaining: "440", reset_at: "1796928555480", available: true } } }), { status: 200 })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    await plugin.auth.usage(async () => AUTH)
+    await plugin.auth.usage(async () => AUTH)
+    assert.equal(calls, 1, "成功额度必须缓存 60s，第二次不应打上游")
+  } finally { globalThis.fetch = orig }
+})
+
+test("本机导入 authorize 秒回，不做额度网络请求（BUG #62）", async () => {
+  const orig = globalThis.fetch
+  let usageCalls = 0
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/1/right/credit/usage")) { usageCalls += 1; return new Response("{}", { status: 200 }) }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const method = plugin.auth.methods.find((m) => m.label?.includes("本机") || m.label?.includes("导入"))
+    if (!method) return // 该方法不存在则跳过
+    const t0 = Date.now()
+    await method.authorize({})
+    assert.ok(Date.now() - t0 < 200, "authorize 必须秒回，不能等额度接口")
+    assert.equal(usageCalls, 0, "authorize 不应打额度接口")
+  } finally { globalThis.fetch = orig }
+})
+
+test("签到流水 UTC 时间戳按北京日切判定，不漏判（BUG #63）", async () => {
+  const { evaluateActivity } = await import("../src/activity.mjs")
+  // 北京 2026-12-11 01:00 = UTC 2026-12-10 17:00
+  const beijingNow = new Date("2026-12-11T01:00:00+08:00").getTime()
+  const data = {
+    transactions: [
+      { occurred_at: "2026-12-10T17:30:00Z", title: "每日签到", pointDelta: 5 },
+    ],
+  }
+  const result = evaluateActivity(data, beijingNow)
+  assert.equal(result?.credit, 5, "UTC 时间戳属于北京当日必须被认出")
+})
+
+test("模型目录跨实例共享缓存，两实例只拉一次（BUG #64）", async () => {
+  const orig = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/harness/models")) {
+      calls += 1
+      return new Response(JSON.stringify({ success: true, data: { models: [{ model: "m1", name: "M1" }] } }), { status: 200 })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const auth = { key: JSON.stringify({ utdId: `shared-${Date.now()}`, userId: "u", nickname: "n" }) }
+    const p1 = await KbotPlugin()
+    const p2 = await KbotPlugin()
+    await p1.provider.models({}, { auth })
+    await p2.provider.models({}, { auth })
+    assert.equal(calls, 1, "两个插件实例必须共享模型目录缓存")
+  } finally { globalThis.fetch = orig }
+})
+
+test("宿主注入的 options.fetch 被优先使用（BUG #65）", async () => {
+  let calls = 0
+  const injected = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/harness/models")) {
+      calls += 1
+      return new Response(JSON.stringify({ success: true, data: { models: [{ model: "im1", name: "IM1" }] } }), { status: 200 })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  const plugin = await KbotPlugin({}, { fetch: injected })
+  const auth = { key: JSON.stringify({ utdId: `inject-${Date.now()}`, userId: "u2", nickname: "n2" }) }
+  await plugin.provider.models({}, { auth })
+  assert.ok(calls >= 1, "必须走宿主注入的 fetch，而不是全局 fetch")
+  await KbotPlugin() // 恢复全局 fetch，避免污染后续测试
 })
 
 test("consumeChatStream 组装 tool_calls 并透传 finish_reason", async () => {
@@ -289,7 +492,7 @@ test("模型目录拉取失败时打 magpie.fellBack 标记，宿主才会重试
   globalThis.fetch = async () => new Response("boom", { status: 500 })
   try {
     const plugin = await KbotPlugin()
-    const map = await plugin.provider.models(null, { auth: AUTH })
+    const map = await plugin.provider.models(null, { auth: freshAuth() })
     assert.equal(map[Symbol.for("magpie.fellBack")], true, "兜底目录必须带 fellBack 标记")
     assert.ok(Object.keys(map).length > 0, "兜底也必须给静态模型，不能 0 models")
     // 无凭据同样走兜底
@@ -341,7 +544,7 @@ test("上游不支持视觉：多模态模型也要声明 image=false，避免�
   }), { status: 200, headers: { "content-type": "application/json" } })
   try {
     const plugin = await KbotPlugin()
-    const map = await plugin.provider.models(null, { auth: AUTH })
+    const map = await plugin.provider.models(null, { auth: freshAuth() })
     const row = map["qwen3.8-flash"]
     assert.equal(row.capabilities.input.image, false, "上游实测拒绝 content 数组，声明 true 等于骗宿主")
     assert.deepEqual(row.modalities.input, ["text"])

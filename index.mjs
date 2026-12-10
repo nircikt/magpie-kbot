@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { readAccount } from "./src/account.mjs"
-import { chat, consumeChatStream, isAuthFailure, listModels, openChatStream, readUsage } from "./src/harness.mjs"
+import { chat, configureFetch, consumeChatStream, isAuthFailure, listModels, openChatStream, readUsage } from "./src/harness.mjs"
 import { checkinStatus } from "./src/activity.mjs"
 import { encodeChunk, encodeDone, encodeUsageChunk, errorResponse, jsonCompletion, newCompletionId, sseHeaders } from "./src/protocol.mjs"
 import { basicInfoByTicket, newUtdId } from "./src/uop.mjs"
@@ -105,6 +105,10 @@ function modelRows(models) {
       name,
       api: { id, url: BASE, npm: SDK },
       status: "active",
+      // 契约 §P4.2：provider.models 动态行读顶层 toolcall，config 静态行读顶层 tool_call。
+      // 两种拼写都写，避免宿主按位置读取时把工具能力静默关掉（capabilities.toolcall 是兜底，不能只靠它）。
+      toolcall: true,
+      tool_call: true,
       // 视觉必须声明 false：上游据实测拒绝 OpenAI 形态的 content 数组（"您没有上传图片"），
       // 官方客户端的图片走独立上传流程，本通道拿不到。声明 true 会让宿主放行图片然后被静默吞掉。
       modalities: { input: ["text"], output: ["text"] },
@@ -137,15 +141,17 @@ function modelMap(models) {
 
 function quotaWindows(data) {
   const windows = []
+  // null/空串/undefined 一律视为「厂商没报」，不能 Number(null)=0 混进 used/resetsAt（契约 §P4.3）。
+  const toNum = (v) => (v == null || v === "" ? undefined : Number(v))
   // 三个窗口上游都给了 used/remaining/limit/reset_at（实测），原样上报，不要自己重算：
   // used 是厂商权威值，remaining_percentage 只有两位小数，反算会失真。
   for (const [key, label] of [["five_hours", "5 小时"], ["week", "7 天"], ["month", "月"]]) {
     const window = data?.[key]
     if (!window || window.available === false) continue
-    const limit = Number(window.limit)
-    const used = Number(window.used)
-    const remaining = Number(window.remaining)
-    const resetAt = Number(window.reset_at)
+    const limit = toNum(window.limit)
+    const used = toNum(window.used)
+    const remaining = toNum(window.remaining)
+    const resetAt = toNum(window.reset_at)
     if (!Number.isFinite(used) && !Number.isFinite(remaining)) continue
     const row = {
       name: `${label}额度`,
@@ -226,12 +232,21 @@ function failedLogin(error) {
   return { type: "failed", error: String(error?.message || error) }
 }
 
-export async function KbotPlugin() {
+export async function KbotPlugin(_input, options) {
+  // 契约铁律 3：宿主注入的 options.fetch 优先（测试/自定义传输都靠它）。
+  configureFetch(options?.fetch)
   // 动态目录缓存：成功 10 分钟、失败 30 秒、并发请求合并（技能 D 项要求）。
-  const modelCache = new Map()
-  const inflight = new Map()
+  // 模型目录缓存挂到 globalThis：网关与 GUI 是两个插件实例，实例级缓存会让两边各拉一次（BUG #64）。
+  // 键是账号身份（utdId/userId），跨实例共享安全。
+  const sharedModels = globalThis[Symbol.for("magpie.kbot.models")] ??= { cache: new Map(), inflight: new Map() }
+  const modelCache = sharedModels.cache
+  const inflight = sharedModels.inflight
   const MODELS_TTL = 10 * 60_000
   const MODELS_FAIL_TTL = 30_000
+  const usageCache = new Map()
+  const usageInflight = new Map()
+  const USAGE_TTL = 60_000
+  const USAGE_FAIL_TTL = 5_000
   const modelsFor = async (account, force = false) => {
     const cacheKey = account.utdId || account.userId
     const hit = modelCache.get(cacheKey)
@@ -240,12 +255,19 @@ export async function KbotPlugin() {
     const task = (async () => {
       try {
         const rows = await listModels(account)
-        const value = rows.length ? rows : (hit?.rows ?? FALLBACK_MODELS)
-        modelCache.set(cacheKey, { at: Date.now(), rows: value, ttl: MODELS_TTL })
-        return value
+        // 上游返回空目录等同失败：不能把内置兜底当权威实时结果缓存 10 分钟（契约 §P4.1）。
+        if (!rows.length) {
+          const value = fellBackRows(FALLBACK_MODELS)
+          modelCache.set(cacheKey, { at: Date.now(), rows: value, ttl: MODELS_FAIL_TTL, [FELL_BACK]: true })
+          return value
+        }
+        modelCache.set(cacheKey, { at: Date.now(), rows, ttl: MODELS_TTL })
+        return rows
       } catch {
         // 失败短 TTL：不至于每个请求都打上游，也不会长期卡在兜底目录。
-        const value = hit?.rows && !hit?.[FELL_BACK] ? hit.rows : fellBackRows(FALLBACK_MODELS)
+        // 复用旧好数据时也要把 fellBack 标记落到返回数组上，否则 provider.models 读不到标记、宿主当权威。
+        const reuse = hit?.rows && !hit?.[FELL_BACK]
+        const value = reuse ? fellBackRows(hit.rows) : fellBackRows(FALLBACK_MODELS)
         modelCache.set(cacheKey, { at: Date.now(), rows: value, ttl: MODELS_FAIL_TTL, [FELL_BACK]: true })
         return value
       } finally {
@@ -301,12 +323,13 @@ export async function KbotPlugin() {
           async authorize(inputs) {
             try {
               const account = readAccount()
-              const plan = await planOf(account)
+              // 契约 §P1.2 ②：authorize 必须秒回，网络等待放 callback/usage。
+              // 套餐名不在这里拉（planOf 会打额度接口，慢时把登录 UI 阻塞到超时），由 usage() 补。
               return {
                 key: authKey(account),
                 accountId: String(inputs?.note || "").trim() || account.nickname,
                 uid: account.userId,
-                metadata: { kind: "quark-account", nickname: account.nickname, plan },
+                metadata: { kind: "quark-account", nickname: account.nickname },
                 type: "success",
               }
             } catch (error) {
@@ -405,12 +428,16 @@ export async function KbotPlugin() {
 
             // OpenAI 语义：stream 缺省或 false = 非流式，只有显式 true 才走 SSE。
             if (body.stream !== true) {
+              // 非流式也要跟着宿主取消：客户端断开后中止上游读取，不等 600s 总时长兜底。
+              const abortController = new AbortController()
+              if (request.signal) request.signal.addEventListener("abort", () => abortController.abort(), { once: true })
               try {
                 const { usage, toolCalls, text, reasoning } = await chat(credential, {
                   model: requested.model,
                   messages,
                   extra,
                   onDelta: () => {},
+                  signal: abortController.signal,
                 })
                 return new Response(JSON.stringify(jsonCompletion(completionId, body.model || requested.model, text, usage, toolCalls, reasoning)), {
                   status: 200,
@@ -493,22 +520,42 @@ export async function KbotPlugin() {
         }
       },
 
-      async usage(getAuth) {
+      async usage(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()
         const credential = credentialOf(auth)
         if (!credential) return { error: "未登录", windows: [], signIn: "expired" }
-        try {
-          const data = await readUsage(credential)
-          return { windows: quotaWindows(data), plan: planFromUsage(data) }
-        } catch (error) {
-          // 读不到额度 ≠ 账号坏：只有真实鉴权失败才标 expired，其余保留账号（技能 P4.3）。
-          const expired = isAuthFailure(error?.message)
-          return {
-            error: String(error?.message || error),
-            windows: [],
-            signIn: expired ? "expired" : "kept",
+        // 额度读取按账号身份缓存：成功 60s、失败 5s（契约 §P4.3），并合并并发请求。
+        // 路由/卡片会频繁读额度，不缓存等于每次都打上游。
+        const cacheKey = credential.utdId || credential.userId || "anon"
+        const hit = usageCache.get(cacheKey)
+        if (hit && Date.now() - hit.at < hit.ttl) return hit.value
+        if (usageInflight.has(cacheKey)) return usageInflight.get(cacheKey)
+        const task = (async () => {
+          try {
+            const data = await readUsage(credential, { signal })
+            const value = { windows: quotaWindows(data), plan: planFromUsage(data) }
+            usageCache.set(cacheKey, { at: Date.now(), value, ttl: USAGE_TTL })
+            return value
+          } catch (error) {
+            // 宿主取消不是上游失败：不写失败缓存，直接把取消抛回去。
+            if (signal?.aborted) throw error
+            // 读不到额度 ≠ 账号坏：只有真实鉴权失败才标 expired，其余保留账号（技能 P4.3）。
+            const expired = isAuthFailure(error?.message)
+            // 失败时保留上一次的窗口值，避免卡片在抖动时闪成空白（契约 §P4.3 失败短缓存）。
+            const value = {
+              error: String(error?.message || error),
+              windows: hit?.value?.windows ?? [],
+              ...(hit?.value?.plan ? { plan: hit.value.plan } : {}),
+              signIn: expired ? "expired" : "kept",
+            }
+            usageCache.set(cacheKey, { at: Date.now(), value, ttl: USAGE_FAIL_TTL })
+            return value
+          } finally {
+            usageInflight.delete(cacheKey)
           }
-        }
+        })()
+        usageInflight.set(cacheKey, task)
+        return task
       },
 
       // 积分活动（签到）：只报服务端实证，查不到就引导手动领取，不虚报。

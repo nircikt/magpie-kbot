@@ -66,10 +66,17 @@ export function todayClaimEvidence(data, now = Date.now()) {
     for (const row of flow) {
       if (!row || typeof row !== "object") continue
       const t = row.occurredTime ?? row.occurred_at ?? row.time ?? row.createdAt ?? row.date ?? ""
-      // 时间戳两种形态都要认：字符串日期直接比前缀，数字（秒/毫秒）先换成北京时间自然日再比。
-      const stamp = typeof t === "number" || /^\d{10,13}$/.test(String(t))
-        ? beijingDay(Number(t) < 1e12 ? Number(t) * 1000 : Number(t))
-        : String(t)
+      // 时间戳三种形态都要认：数字（秒/毫秒）→ 北京时间自然日；
+      // ISO 字符串（含 Z / +00:00）必须先 Date.parse 成 epoch 再取北京日，
+      // 否则跨北京日切的 UTC 时间戳按字符串前缀会漏判（BUG #59）。
+      let stamp
+      if (typeof t === "number" || /^\d{10,13}$/.test(String(t))) {
+        const n = Number(t)
+        stamp = beijingDay(n < 1e12 ? n * 1000 : n)
+      } else {
+        const parsed = Date.parse(String(t))
+        stamp = Number.isFinite(parsed) ? beijingDay(parsed) : String(t)
+      }
       if (!stamp.startsWith(day)) continue
       const title = String(row.title ?? row.event ?? row.eventName ?? row.name ?? row.reason ?? "")
       const delta = num(row.pointDelta ?? row.points ?? row.amount ?? row.total_amount ?? row.value)

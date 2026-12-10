@@ -1,5 +1,32 @@
 # 更新记录
 
+## 1.2.2
+
+第四轮全面自检：13 项实证问题（4 高危 / 6 中危 / 3 低危），全部先复现后修复，测试 38→50。
+
+**高危（会静默出错或挂死）**
+- **空闲看门狗超时被 cancel 抢先转成空成功**：`read()` 的定时器先 `reader.cancel()` 再 `reject()`，cancel 会把挂起的 `read()` 以 `{done:true}` 解决，`Promise.race` 抢先拿到正常 EOF，超时错误永远不生效。结果上游只发头不发正文时，非流式返回 **HTTP 200 空正文**、流式输出 `finish_reason:"stop"` 无错误帧——正是本插件要消灭的「错误伪装成成功」。现超时只 reject 不 cancel，取消路径才 cancel。
+- **keepalive 续期空闲看门狗**：计时器原先 per-`read()` 重置，任何 chunk（含 `: keepalive` 注释行）到达都会续期，流式可被 keepalive 无限挂住。现引入 `lastDataAt`，只由真实 `data:` 帧续期，与契约「只认真实 data 续期」一致。
+- **模型行缺顶层 `toolcall` / `tool_call`**：契约 §P4.2 要求动态行顶层 `toolcall`、静态行顶层 `tool_call`，此前只有 `capabilities.toolcall`，宿主按顶层读取时会把工具能力静默关掉。现两种拼写都写。
+- **空模型目录兜底未打 `fellBack` 且按成功 TTL 缓存 10 分钟**：上游返回空目录时把内置兜底当权威实时结果，宿主不重试。现空目录视为失败 → 打 `fellBack` + 30s 失败 TTL；失败复用旧好数据时也把标记落到返回数组上。
+
+**中危（资源/契约/效率）**
+- **非流式请求不跟随宿主取消**：`chat()` 未透传 `signal`，宿主断开后非流式请求只能等 600s 总时长兜底。现 `chat()` 透传 `signal` 到消费循环，非流式 loader 也建 `AbortController` 监听 `request.signal`。
+- **`usage()` 忽略 `{signal}`**：签名未接收第三参，宿主取消后仍等 20s 额度超时。现接收 `{signal}` 并传入 `readUsage`。
+- **超时只 race 不 abort**：TTFB / 额度 / 目录超时后底层连接继续跑、继续占额度。现 `withTimeout` 接收 controller 并在超时时 `abort()`，宿主 signal 用 `AbortSignal.any` 合并。
+- **`usage()` 无缓存**：路由/卡片频繁读额度时每次都打上游。现成功缓存 60s、失败 5s + inflight 合并，失败时保留上一次窗口值避免卡片闪空（契约 §P4.3）。
+- **登录页 HTTP server 登录成功后不关闭**：每次登录泄漏一个 listening socket。现 `finish` 里 `server.close()` + `closeAllConnections()`。
+- **本机导入 `authorize()` 在登录 UI 内打额度接口**：慢时把登录阻塞到超时，违反「authorize 必须秒回」。现不拉套餐名，由 `usage()` 补。
+
+**低危**
+- **额度字段 `null`/空串被 `Number()` 当 0**：产出 `used:0`（=已用尽）/`resetsAt:0`（1970 倒计时）。现 null/空串一律视为「厂商没报」并省略。
+- **模型目录缓存实例级**：网关与 GUI 两实例各拉一次。现挂 `globalThis` 按账号身份共享。
+- **签到流水 UTC 时间戳按字符串前缀比较**：`2026-12-10T17:30:00Z`（北京 12-11 01:30）跨日切漏判。现先 `Date.parse` 再按北京日取。
+- **宿主注入的 `options.fetch` 被忽略**：现工厂接收 `(input, options)` 并 `configureFetch(options.fetch)`，harness 全部请求走注入 fetch（契约铁律 3）。
+
+**文档**
+- README 额度/签到描述与 1.2.1 实现对齐（三窗口 + 重置倒计时、签到 `until` 为北京日切）。
+
 ## 1.2.1
 
 第三轮自检：核对 `usage` 契约 §P1.2 ⑤ / §P4.3 与错误分类，全部由真实额度响应驱动。

@@ -1,6 +1,6 @@
 {
   "name": "magpie-kbot",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Magpie provider for Quark Kbot: QR/phone sign-in, pure-HTTP signed chat, live model catalog, credit usage and points-activity status.",
   "type": "module",
   "main": "./index.mjs",
