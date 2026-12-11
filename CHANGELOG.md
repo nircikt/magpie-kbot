@@ -4,7 +4,7 @@
 
 第二十六轮全面自检：1 项确认 bug（并发领取的取消污染，#69 同类在 claim 路径缺失），先复现后修复；usage 出口/活动判定全段复审无新缺陷。
 
-- **取消污染共享领取（BUG #101）**：`claimGiftStatus` 并发合并直接返回共享 promise——首个调用方被宿主取消时，第二个未取消的调用方也拿到「领取失败：This operation was aborted」（探针实证）。现取消结果打 `cancelled:true` ��（文案「已取消」），共享路径检测到污染且本调用方未取消时独立重发（#69 同款）。修复后 call2 拿到真实结果「已领取 AI 会员赠送 30 天」。
+- **取消污染共享领取（BUG #101）**：`claimGiftStatus` 并发合并直接返回共享 promise——首个调用方被宿主取消时，第二个未取消的调用方也拿到「领取失败：This operation was aborted」（探针实证）。现取消结果打 `cancelled:true` 标记（文案「已取消」），共享路径检测到污染且本调用方未取消时独立重发（#69 同款）。修复后 call2 拿到真实结果「已领取 AI 会员赠送 30 天」。
 - 复审确认无缺陷：usage 失败保留旧窗口/只有真实鉴权失败标 expired/取消不写失败缓存、evaluateActivity 三类实证（字段/bill.todayGifted/流水）布尔陷阱与排除词、checkinStatus 凭据守卫、inactive 不带 until。
 - 测试 87→88，check 51/0。
 
