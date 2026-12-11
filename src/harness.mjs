@@ -15,6 +15,11 @@ const IDLE_MS = 60_000
 
 // 契约铁律 3：优先用宿主注入的 options.fetch（便于测试/自定义传输），未注入时回落全局 fetch。
 let injectedFetch = null
+// BUG #82：传输归实例——账号对象携带本工厂注入的 fetcher；模块级 injectedFetch 只作
+// 旧测试/直调兜底。工厂不再 configureFetch 全局覆盖，多实例互不串扰。
+export function fetchOf(account) {
+  return typeof account?.fetcher === "function" ? account.fetcher : (injectedFetch || globalThis.fetch)
+}
 export function configureFetch(fn) {
   injectedFetch = typeof fn === "function" ? fn : null
 }
@@ -177,7 +182,7 @@ export async function listModels(account) {
   const request = signRequest({ method: "GET", path: HARNESS_MODELS_PATH, ut: account.utdId, bizId: BIZ_ID, reqId: requestId })
   const modelsController = new AbortController()
   const response = await withTimeout(
-    httpFetch(`${HARNESS_ORIGIN}${HARNESS_MODELS_PATH}?${accountQuery(account, requestId)}`, {
+    fetchOf(account)(`${HARNESS_ORIGIN}${HARNESS_MODELS_PATH}?${accountQuery(account, requestId)}`, {
       headers: signedHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "application/json" }),
       signal: modelsController.signal,
     }),
@@ -217,7 +222,7 @@ export async function openChatStream(account, { model, messages, extra = {}, sig
   // 因为 magpie 宿主传入的 fetchImpl 会吞 signal（KNOWN_ISSUES 陷阱 #91）。
   // 内部 controller 保证 TTFB 超时时真正断开上游连接，宿主 signal 也并入（取消/超时任一触发即 abort）。
   const ttfbController = new AbortController()
-  const fetchPromise = httpFetch(`${HARNESS_ORIGIN}${HARNESS_CHAT_PATH}?${accountQuery(account, requestId)}`, {
+  const fetchPromise = fetchOf(account)(`${HARNESS_ORIGIN}${HARNESS_CHAT_PATH}?${accountQuery(account, requestId)}`, {
     method: "POST",
     headers: signedHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "text/event-stream" }),
     body: bodyText,
@@ -408,7 +413,7 @@ export async function readUsage(account, { signal } = {}) {
   })
   const usageController = new AbortController()
   const response = await withTimeout(
-    httpFetch(`${MEMBER_ORIGIN}/1/right/credit/usage?${query}`, {
+    fetchOf(account)(`${MEMBER_ORIGIN}/1/right/credit/usage?${query}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -453,7 +458,7 @@ export async function readDailyBill(account, { signal } = {}) {
   const request = signRequest({ method: "POST", path: "/1/right/bill", ut: account.utdId, bizId: BIZ_ID, reqId: requestId, bodyText })
   const billController = new AbortController()
   const response = await withTimeout(
-    httpFetch(`${HARNESS_ORIGIN}/1/right/bill?${accountQuery(account, requestId)}`, {
+    fetchOf(account)(`${HARNESS_ORIGIN}/1/right/bill?${accountQuery(account, requestId)}`, {
       method: "POST",
       headers: signedHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "application/json" }),
       body: bodyText,
@@ -495,7 +500,7 @@ export async function claimMemberGift(account, { signal } = {}) {
   const bodyText = JSON.stringify({ req_id: randomUUID(), client: {}, data: {} })
   const claimController = new AbortController()
   const response = await withTimeout(
-    httpFetch(`${MEMBER_ORIGIN}/api/v1/activity/ai-member/gift/claim?${query}`, {
+    fetchOf(account)(`${MEMBER_ORIGIN}/api/v1/activity/ai-member/gift/claim?${query}`, {
       method: "POST",
       headers: {
         "content-type": "text/plain",

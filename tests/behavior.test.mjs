@@ -828,6 +828,45 @@ test("BUG-78: 卡片按钮 claim-gift 走 auth.action，usage 声明 actions", a
   })
 })
 
+test("BUG-83: GET /api/* 也挡 DNS rebinding——攻击者 Host 403，回环 Host 正常", async () => {
+  const { startLoginPage } = await import("../src/login-page.mjs")
+  const http = await import("node:http")
+  const fakeFetch = async () => new Response(JSON.stringify({ data: { members: { token: "tok-83" } } }), { status: 200, headers: { "content-type": "application/json" } })
+  const page = await new Promise((resolve, reject) => {
+    startLoginPage({ open: false, timeoutMs: 1500, fetcher: fakeFetch, onReady: (u) => resolve(new URL(u)) }).catch(reject)
+  })
+  const req = (host) => new Promise((resolve) => {
+    const r = http.request({ hostname: "127.0.0.1", port: page.port, path: "/api/qr", headers: { host } }, (res) => {
+      let body = ""
+      res.on("data", (c) => { body += c })
+      res.on("end", () => resolve({ status: res.statusCode, body }))
+    })
+    r.on("error", (e) => resolve({ status: 0, body: String(e.message) }))
+    r.end()
+  })
+  const evil = await req("evil.example")
+  assert.equal(evil.status, 403, "rebinding Host 必须被挡")
+  const good = await req(`127.0.0.1:${page.port}`)
+  assert.equal(good.status, 200)
+  assert.match(good.body, /tok-83/)
+  await new Promise((r) => setTimeout(r, 1700))
+})
+
+test("BUG-82: 跨实例注入 fetch 不串扰——实例A的请求只走A的传输", async () => {
+  let a = 0, b = 0
+  const mk = (tag) => async () => {
+    if (tag === "A") a += 1; else b += 1
+    return new Response(JSON.stringify({ code: 0, data: { current_credits: "1" } }), { status: 200 })
+  }
+  const pA = await KbotPlugin({}, { fetch: mk("A") })
+  const pB = await KbotPlugin({}, { fetch: mk("B") })
+  await pA.auth.usage(async () => AUTH)
+  assert.equal(a, 1, "实例A必须走自己的注入 fetch")
+  assert.equal(b, 0, "实例B的传输不能被A借用")
+  await pB.auth.usage(async () => AUTH)
+  assert.equal(b, 1)
+})
+
 test("BUG-81: 并发双击领取合并为一次上游 POST", async () => {
   const original = globalThis.fetch
   let posts = 0

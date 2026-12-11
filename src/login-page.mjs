@@ -11,12 +11,14 @@ const CLIENT_ID = "533"
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"
 const UTDID = newUtdId()
 const UPSTREAM_MS = 20_000
+// BUG #82：登录页是进程级单例（占本地端口），传输由发起实例在 startLoginPage 设定，不靠全局 configureFetch。
+let pageFetch = null
 
 // 登录链路上游请求统一走注入 fetch + 20s 超时（BUG #71/#72）：挂起不能把登录页永久挂住。
 function timedFetch(url, init = {}) {
   const controller = new AbortController()
   return withTimeout(
-    httpFetch(url, { ...init, signal: controller.signal }),
+    (pageFetch || httpFetch)(url, { ...init, signal: controller.signal }),
     UPSTREAM_MS,
     `登录上游请求超时（${UPSTREAM_MS}ms）`,
     504,
@@ -37,7 +39,7 @@ function post(path, body) {
 }
 
 function sendLoginSms(phone) {
-  return uopAccessRequest({ method: "cas.sendSmsCodeForLogin", utdid: UTDID, params: { mobile: phone } })
+  return uopAccessRequest({ method: "cas.sendSmsCodeForLogin", utdid: UTDID, params: { mobile: phone }, fetcher: pageFetch })
 }
 
 function commitLogin({ phone, smsCode }) {
@@ -260,7 +262,8 @@ loadQr();
 </html>`
 }
 
-export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } = {}) {
+export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady, fetcher } = {}) {
+  pageFetch = typeof fetcher === "function" ? fetcher : null
   return new Promise((resolve, reject) => {
     let settled = false
     let server = null
@@ -289,6 +292,22 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
     }
     server = createServer((request, response) => {
       const url = new URL(request.url, "http://127.0.0.1")
+      // BUG #83：来源三重校验对所有 /api/* 生效（含 GET）。只 guard POST 时，DNS rebinding
+      // 下攻击者域名即「同源」，GET /api/qr 与 /api/qr/poll 会把二维码 token 与轮询票据读走。
+      const port = server?.address()?.port
+      const allowedHosts = port ? new Set([`127.0.0.1:${port}`, `localhost:${port}`]) : new Set()
+      const allowedOrigins = port ? [`http://127.0.0.1:${port}`, `http://localhost:${port}`] : []
+      const host = String(request.headers.host || "").toLowerCase()
+      const origin = String(request.headers.origin || "")
+      const referer = String(request.headers.referer || "")
+      const hostOk = allowedHosts.has(host)
+      const originOk = origin === "" || allowedOrigins.includes(origin)
+      const refererOk = referer === "" || allowedOrigins.some((base) => referer === `${base}/` || referer.startsWith(`${base}/`))
+      const sourceOk = hostOk && originOk && refererOk
+      if (url.pathname.startsWith("/api/") && !sourceOk) {
+        reply(response, { message: "来源未授权" }, 403)
+        return
+      }
       if (url.pathname === "/") {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
         response.end(pageHtml(nonce))
@@ -313,20 +332,9 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
         return
       }
       if (request.method === "POST") {
-        // 三重校验，任何一条不满足都拒：
-        // ① 一次性 nonce（页面脚本内的常量，跨源页面读不到本页 HTML）。
-        // ② Host 必须就是本机回环端口——DNS rebinding 时浏览器发出的是攻击者域名，这里直接挡死。
-        // ③ Origin/Referer 若存在必须同源；不存在不拒绝，避免个别浏览器不发这两个头时把正常登录挡掉。
-        const port = server?.address()?.port
-        const allowedHosts = port ? new Set([`127.0.0.1:${port}`, `localhost:${port}`]) : new Set()
-        const allowedOrigins = port ? [`http://127.0.0.1:${port}`, `http://localhost:${port}`] : []
-        const host = String(request.headers.host || "").toLowerCase()
-        const origin = String(request.headers.origin || "")
-        const referer = String(request.headers.referer || "")
-        const hostOk = allowedHosts.has(host)
-        const originOk = origin === "" || allowedOrigins.includes(origin)
-        const refererOk = referer === "" || allowedOrigins.some((base) => referer === `${base}/` || referer.startsWith(`${base}/`))
-        if (request.headers["x-page-nonce"] !== nonce || !hostOk || !originOk || !refererOk) {
+        // 来源三重校验已在 /api/* 入口执��（BUG #83）；POST 再加一次性 nonce：
+        // 页面脚本内的常量，跨源页面读不到本页 HTML，拿不到 nonce 就 POST 不进来。
+        if (request.headers["x-page-nonce"] !== nonce) {
           reply(response, { message: "来源未授权" }, 403)
           return
         }

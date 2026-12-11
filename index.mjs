@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { readAccount } from "./src/account.mjs"
-import { chat, configureFetch, consumeChatStream, isAuthFailure, listModels, openChatStream, readUsage } from "./src/harness.mjs"
+import { chat, consumeChatStream, isAuthFailure, listModels, openChatStream, readUsage } from "./src/harness.mjs"
 import { checkinStatus, claimGiftStatus } from "./src/activity.mjs"
 import { encodeChunk, encodeDone, encodeUsageChunk, errorResponse, jsonCompletion, newCompletionId, sseHeaders } from "./src/protocol.mjs"
 import { basicInfoByTicket, newUtdId } from "./src/uop.mjs"
@@ -49,10 +49,12 @@ function withOfficialFirstLine(messages) {
   return changed ? next : messages
 }
 
-function credentialOf(auth) {
+function credentialOf(auth, fetcher) {
   try {
     const parsed = JSON.parse(String(auth?.key || auth?.access || "{}"))
     if (!parsed.utdId) return null
+    // BUG #82：传输随实例——凭据携带本工厂注入的 fetcher，harness 按账号取用，跨实例不串扰。
+    if (typeof fetcher === "function") parsed.fetcher = fetcher
     // 扫码登录存的是 Wsg 密文（base64 串），本机导入存的是原始 utdid（axT79...）。
     // 两种形态都能用，但缓存键要归一，避免同一账号两份模型缓存。
     return parsed
@@ -195,17 +197,17 @@ function planFromUsage(data) {
   return data.member_type === "NORMAL" ? trialPlan : data.member_name
 }
 
-async function planOf(account) {
+async function planOf(account, fetcher) {
   try {
-    return planFromUsage(await readUsage(account))
+    return planFromUsage(await readUsage(typeof fetcher === "function" ? { ...account, fetcher } : account))
   } catch {
     return META.subscription?.plans?.[0] || ""
   }
 }
 
-async function completeLogin(serviceTicket, kind) {
+async function completeLogin(serviceTicket, kind, fetcher) {
   const utdid = newUtdId()
-  const info = await basicInfoByTicket({ ticket: serviceTicket, utdid })
+  const info = await basicInfoByTicket({ ticket: serviceTicket, utdid, fetcher })
   const account = {
     nickname: info.nickname,
     userId: info.uid,
@@ -223,7 +225,7 @@ async function completeLogin(serviceTicket, kind) {
     expires: 0,
     accountId: account.nickname || account.userId,
     uid: account.userId,
-    metadata: { kind, nickname: account.nickname, plan: await planOf(account) },
+    metadata: { kind, nickname: account.nickname, plan: await planOf(account, fetcher) },
     type: "success",
   }
 }
@@ -234,7 +236,8 @@ function failedLogin(error) {
 
 export async function KbotPlugin(_input, options) {
   // 契约铁律 3：宿主注入的 options.fetch 优先（测试/自定义传输都靠它）。
-  configureFetch(options?.fetch)
+  // BUG #82：只在本实例闭包内持有，不再 configureFetch 全局覆盖（多实例串扰）。
+  const fetchImpl = typeof options?.fetch === "function" ? options.fetch : undefined
   // 动态目录缓存：成功 10 分钟、失败 30 秒、并发请求合并（技能 D 项要求）。
   // 模型目录缓存挂到 globalThis：网关与 GUI 是两个插件实例，实例级缓存会让两边各拉一次（BUG #64）。
   // 键是账号身份（utdId/userId），跨实例共享安全。
@@ -313,8 +316,8 @@ export async function KbotPlugin(_input, options) {
               async callback() {
                 try {
                   const { startLoginPage } = await import("./src/login-page.mjs")
-                  const result = await startLoginPage({ open: true })
-                  return await completeLogin(result.serviceTicket, "quark-web")
+                  const result = await startLoginPage({ open: true, fetcher: fetchImpl })
+                  return await completeLogin(result.serviceTicket, "quark-web", fetchImpl)
                 } catch (error) {
                   return failedLogin(error)
                 }
@@ -347,7 +350,7 @@ export async function KbotPlugin(_input, options) {
       ],
 
       async refresh(auth) {
-        const credential = credentialOf(auth)
+        const credential = credentialOf(auth, fetchImpl)
         if (!credential) return undefined
         if (!credential.userDataDir) return undefined
         try {
@@ -360,7 +363,7 @@ export async function KbotPlugin(_input, options) {
 
       async loader(getAuth) {
         const auth = await getAuth()
-        const credential = credentialOf(auth)
+        const credential = credentialOf(auth, fetchImpl)
         if (!credential) {
           // 未登录必须给真实 401，而不是空 loader 让宿主把请求发到上游 404。
           return {
@@ -541,7 +544,7 @@ export async function KbotPlugin(_input, options) {
 
       async usage(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()
-        const credential = credentialOf(auth)
+        const credential = credentialOf(auth, fetchImpl)
         if (!credential) return { error: "未登录", windows: [], signIn: "expired" }
         // 额度读取按账号身份缓存：成功 60s、失败 5s（契约 §P4.3），并合并并发请求。
         // 路由/卡片会频繁读额度，不缓存等于每次都打上游。键含 userId，防同设备多账号串缓存。
@@ -589,12 +592,12 @@ export async function KbotPlugin(_input, options) {
       // 积分活动（签到）：只报服务端实证，查不到就如实报无活动，不虚报。
       // 返回契约形状 {outcome,...}（§P1.2 ⑥），字段名写错会被宿主统一改写成 failed。
       async checkin(getAuth) {
-        return checkinStatus(getAuth)
+        return checkinStatus(getAuth, { fetcher: fetchImpl })
       },
 
       // 卡片按钮（usage.actions 声明）：领取 AI 会员赠送。一次性活动，服务端幂等。
       async action(getAuth, _provider, { id, signal } = {}) {
-        if (id === "claim-gift") return claimGiftStatus(getAuth, { signal })
+        if (id === "claim-gift") return claimGiftStatus(getAuth, { signal, fetcher: fetchImpl })
         return { message: `未知操作：${id}` }
       },
     },
@@ -602,7 +605,7 @@ export async function KbotPlugin(_input, options) {
     provider: {
       id: PROVIDER,
       async models(_provider, { auth } = {}) {
-        const credential = credentialOf(auth)
+        const credential = credentialOf(auth, fetchImpl)
         if (!credential) return fellBack(modelMap(FALLBACK_MODELS))
         const rows = await modelsFor(credential)
         const map = modelMap(rows)

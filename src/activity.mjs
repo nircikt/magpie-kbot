@@ -149,7 +149,7 @@ export function evaluateActivity(data, now = Date.now(), bill = null) {
 }
 
 /** 供 magpie auth.checkin(getAuth) 钩子调用。 */
-export async function checkinStatus(getAuth) {
+export async function checkinStatus(getAuth, { fetcher } = {}) {
   let auth
   try { auth = await getAuth() } catch { return verdict("inactive", { message: "未登录" }) }
   const authKey = auth?.key || auth?.access || ""
@@ -158,6 +158,8 @@ export async function checkinStatus(getAuth) {
   try { credential = JSON.parse(String(authKey)) } catch { return verdict("inactive", { message: "凭据格式异常" }) }
   // JSON "null" 能解析成功但取属性会崩（BUG #70）：可选链兜住。
   if (!credential?.utdId) return verdict("inactive", { message: "凭据缺少设备标识" })
+  // BUG #82：传输随实例——把本工厂注入的 fetcher 挂到凭据上，harness 按账号取用。
+  if (typeof fetcher === "function") credential.fetcher = fetcher
   try {
     const data = await readCreditActivity(credential)
     // 当日赠送实证 best-effort：bill 读失败不否定 usage 流水证据，也不把整单报 failed。
@@ -172,7 +174,7 @@ export async function checkinStatus(getAuth) {
 /** 供 auth.action({id:"claim-gift"}) 调用：领取 AI 会员赠送（一次性活动，幂等）。 */
 // BUG #81：并发双击共享同一上游请求——服务端幂等不代表本地该重复 POST。
 const claimInflight = new Map()
-export async function claimGiftStatus(getAuth, { signal } = {}) {
+export async function claimGiftStatus(getAuth, { signal, fetcher } = {}) {
   let auth
   try { auth = await getAuth() } catch { return { message: "未登录，请先在插件页登录" } }
   const authKey = auth?.key || auth?.access || ""
@@ -180,6 +182,7 @@ export async function claimGiftStatus(getAuth, { signal } = {}) {
   let credential
   try { credential = JSON.parse(String(authKey)) } catch { return { message: "凭据格式异常，请重新登录" } }
   if (!credential?.utdId) return { message: "凭据缺少设备标识，请重新登录" }
+  if (typeof fetcher === "function") credential.fetcher = fetcher
   const claimKey = `${credential.utdId || ""}#${credential.userId || ""}`
   if (claimInflight.has(claimKey)) return claimInflight.get(claimKey)
   const task = (async () => {

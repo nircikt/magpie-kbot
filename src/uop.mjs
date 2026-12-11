@@ -40,7 +40,7 @@ export function uopQuery(params) {
   return Object.keys(params).map((key) => `${key}=${encodeURIComponent(params[key])}`).join("&")
 }
 
-export async function uopAccessRequest({ method, utdid, params = {} }) {
+export async function uopAccessRequest({ method, utdid, params = {}, fetcher }) {
   const base = {
     client_id: CLIENT_ID,
     client_info: clientInfo(utdid),
@@ -50,10 +50,10 @@ export async function uopAccessRequest({ method, utdid, params = {} }) {
     ...params,
   }
   const signed = { ...base, sign: uopSign(base) }
-  // 契约铁律 3：走宿主注入 fetch（BUG #71）；20s 超时兜底，上游挂起不能把登录流程永久挂住（BUG #72）。
+  // 契约铁律 3：走本实例注入 fetch（BUG #71/#82）；20s 超时兜底（BUG #72）。
   const controller = new AbortController()
   const response = await withTimeout(
-    httpFetch(ACCESS_URL, {
+    (typeof fetcher === "function" ? fetcher : httpFetch)(ACCESS_URL, {
       method: "POST",
       headers: { "content-type": "text/plain", "user-agent": USER_AGENT },
       body: wsgEncrypt(uopQuery(signed)),
@@ -69,11 +69,11 @@ export async function uopAccessRequest({ method, utdid, params = {} }) {
   try { return JSON.parse(wsgDecrypt(text.trim())) } catch { throw new Error("WSG 响应无法解析") }
 }
 
-export async function basicInfoByTicket({ ticket, utdid }) {
+export async function basicInfoByTicket({ ticket, utdid, fetcher }) {
   let current = ticket
   let message = ""
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const payload = await uopAccessRequest({ method: "cas.getUserBasicInfoByServiceTicket", utdid, params: { service_ticket: current } })
+    const payload = await uopAccessRequest({ method: "cas.getUserBasicInfoByServiceTicket", utdid, params: { service_ticket: current }, fetcher })
     message = payload?.message ?? ""
     const data = payload?.data
     if (data && typeof data === "object") {
