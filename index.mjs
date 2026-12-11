@@ -155,6 +155,15 @@ function insufficientMessage(message) {
 // 契约 §P4.3 明令未知就省略（0 会被宿主当已耗尽）。quotaWindows 回退分支与 usage 的 balance 共用这一条。
 const toNum = (v) => (v == null || v === "" ? undefined : Number(v))
 
+// BUG #119（契约 §P4.3 的 <1e11 秒级判定，与 activity.mjs 的 #94 同一口径）：
+// 厂商 epoch 可能是秒。resetsAt 必须是毫秒——直接透传秒值会让卡片把重置时间显示成 1970。
+// evaluateActivity 早已归一，quotaWindows 的三窗口与总额回退两条路径此前都漏了。
+const epochMs = (v) => {
+  const n = toNum(v)
+  if (!Number.isFinite(n) || n <= 0) return undefined
+  return n < 1e11 ? n * 1000 : n
+}
+
 function quotaWindows(data) {
   const windows = []
   // 三个窗口上游都给了 used/remaining/limit/reset_at（实测），原样上报，不要自己重算：
@@ -165,7 +174,7 @@ function quotaWindows(data) {
     const limit = toNum(window.limit)
     const used = toNum(window.used)
     const remaining = toNum(window.remaining)
-    const resetAt = toNum(window.reset_at)
+    const resetAt = epochMs(window.reset_at)
     if (!Number.isFinite(used) && !Number.isFinite(remaining)) continue
     const row = {
       name: `${label}额度`,
@@ -189,7 +198,7 @@ function quotaWindows(data) {
     const remaining = toNum(data?.current_credits)
     if (Number.isFinite(total) && total > 0 && Number.isFinite(remaining)) {
       const used = Math.max(0, total - remaining)
-      const grantAt = toNum(data?.next_grant_at)
+      const grantAt = epochMs(data?.next_grant_at)
       windows.push({
         name: "额度",
         amount: used,

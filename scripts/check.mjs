@@ -121,7 +121,8 @@ expect(!/toolCalls\?\.length \? "tool_calls" : \(finishReason \|\| "stop"\)/.tes
 expect(/const toNum = \(v\) => \(v == null \|\| v === "" \? undefined : Number\(v\)\)/.test(indexSrc), "模块级 toNum 存在", "BUG #114 回退：null 被当 0")
 expect(/const balance = toNum\(data\?\.current_credits\)/.test(indexSrc), "balance 走 toNum", "BUG #114 回退：伪造 balance:0")
 expect(/const total = toNum\(data\?\.monthly_credits\)/.test(indexSrc) && /const remaining = toNum\(data\?\.current_credits\)/.test(indexSrc), "回退分支走 toNum", "BUG #114 回退：伪造 used:100 窗口")
-expect(/const grantAt = toNum\(data\?\.next_grant_at\)/.test(indexSrc), "next_grant_at 走 toNum", "BUG #114 回退：resetsAt:0（1970）")
+// #114 的意图是「没报就省略、绝不伪造 0」；#119 起改走 epochMs（内部仍用 toNum，且额外归一秒级）。
+expect(/const grantAt = (?:toNum|epochMs)\(data\?\.next_grant_at\)/.test(indexSrc), "next_grant_at 走空值守卫", "BUG #114 回退：resetsAt:0（1970）")
 expect(!/Number\(data\?\.current_credits\)/.test(indexSrc) && !/Number\(data\?\.monthly_credits\)/.test(indexSrc), "不再裸 Number 读厂商额度字段", "BUG #114 回退")
 // BUG #93/#95：meta/错误体读取必须全部纳入 withTimeout（headers 后 body stall 不得挂死）。
 expect((harnessSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 5, "harness 全部 response.text() 有超时兜底（≥5 处）", "BUG #93/#95 回退：body stall 会挂死")
@@ -151,6 +152,10 @@ expect(/if \(!body \|\| typeof body !== "object" \|\| Array\.isArray\(body\)\) r
 expect(/request = new Request\(input, init\)/.test(indexSrc), "loader 统一 new Request(input, init) 合并", "BUG #118 回退：init 取消信号被丢，已取消仍计费")
 expect(!/input instanceof Request \? input : new Request\(input, init\)/.test(indexSrc), "loader 不再短路丢弃 init", "BUG #118 回退")
 expect(/return errorResponse\(`请求无法构造：\$\{error\?\.message \|\| error\}`, 400\)/.test(indexSrc), "Request 构造失败给 400", "BUG #118 回退：构造异常抛给宿主")
+// BUG #119：resetsAt 必须毫秒——秒级 epoch 归一（契约 §P4.3 <1e11），两条路径都要走 epochMs。
+expect(/const epochMs = \(v\) =>/.test(indexSrc) && /n < 1e11 \? n \* 1000 : n/.test(indexSrc), "epochMs 秒级归一助手", "BUG #119 回退：重置时间显示 1970")
+expect(/const resetAt = epochMs\(window\.reset_at\)/.test(indexSrc), "三窗口 reset_at 走 epochMs", "BUG #119 回退")
+expect(/const grantAt = epochMs\(data\?\.next_grant_at\)/.test(indexSrc), "总额回退 next_grant_at 走 epochMs", "BUG #119 回退")
 // BUG #117：登录页请求体按 Buffer 收齐再解码；非对象 payload 归一为 {}，不泄漏裸 TypeError。
 expect(loginSrc.includes("Buffer.concat(chunks).toString(\"utf8\")"), "登录页请求体整体解码", "BUG #117 回退：跨分块 UTF-8 被截断")
 expect(!/body \+= chunk/.test(loginSrc), "登录页不再逐块拼字符串", "BUG #117 回退")

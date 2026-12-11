@@ -137,7 +137,53 @@ test("BUG-114: current_credits/next_grant_at 为 null 或空串时不得伪造 0
 
   const win = await ask({ five_hours: { limit: 540, remaining: 539.68, reset_at: 1765500000 }, current_credits: 100 })
   assert.equal(win.windows[0].used, undefined, "厂商没报 used 就省略，绝不填 0")
-  assert.equal(win.windows[0].resetsAt, 1765500000)
+  // BUG #119：原断言把秒级值原样锁死（1765500000 → 卡片显示 1970），正是 #119 的 bug 本身。
+  // 契约 §P4.3 的 <1e11 判定要求归一到毫秒，与 activity.mjs 的 #94 同口径。
+  assert.equal(win.windows[0].resetsAt, 1765500000000)
+})
+
+// BUG-119：resetsAt 必须是毫秒。厂商给秒时直接透传会让卡片把重置时间显示成 1970。
+test("BUG-119: reset_at/next_grant_at 秒级归一到毫秒，毫秒原样，缺失省略", async () => {
+  let payload = {}
+  const stub = async (url) => {
+    if (String(url).includes("/right/credit/usage")) {
+      return new Response(JSON.stringify({ code: 0, data: payload }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  const plugin = await KbotPlugin({}, { fetch: stub })
+  let n = 0
+  const ask = async (data) => {
+    payload = data
+    n += 1
+    const auth = { key: JSON.stringify({ utdId: `axT79e${String(n).padStart(16, "0")}`, userId: String(3000 + n), nickname: "e", kpsWg: "K", signWg: "S", vcode: "1" }) }
+    return plugin.auth.usage(async () => auth)
+  }
+  const MS = 1797085944746
+  const SEC = Math.floor(MS / 1000)
+
+  const sec = await ask({
+    five_hours: { available: true, used: 10, remaining: 530, limit: 540, reset_at: SEC },
+    week: { available: true, used: 100, remaining: 1100, limit: 1200, reset_at: SEC },
+    month: { available: true, used: 100, remaining: 1900, limit: 2000, reset_at: SEC },
+  })
+  assert.equal(sec.windows.length, 3)
+  for (const w of sec.windows) {
+    assert.equal(w.resetsAt, SEC * 1000, `${w.name} 秒级必须归一到毫秒`)
+    assert.ok(w.resetsAt > 1e12, `${w.name} 不得落在 1970`)
+  }
+
+  const ms = await ask({ five_hours: { available: true, used: 10, remaining: 530, limit: 540, reset_at: MS } })
+  assert.equal(ms.windows[0].resetsAt, MS, "毫秒值必须原样透传")
+
+  const fbSec = await ask({ monthly_credits: 2000, current_credits: 1900, next_grant_at: SEC })
+  assert.equal(fbSec.windows[0].resetsAt, SEC * 1000, "总额回退路径同样要归一")
+
+  const fbMs = await ask({ monthly_credits: 2000, current_credits: 1900, next_grant_at: MS })
+  assert.equal(fbMs.windows[0].resetsAt, MS)
+
+  const missing = await ask({ five_hours: { available: true, used: 10, remaining: 530, limit: 540 } })
+  assert.equal(missing.windows[0].resetsAt, undefined, "缺失必须省略，不得填 0")
 })
 
 // BUG-113：上游真实 finish_reason 不得被 tool_calls 推断覆盖（截断的工具调用会被当完整结果执行）。
