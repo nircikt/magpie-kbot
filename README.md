@@ -6,7 +6,7 @@
 
 - **聊天**：OpenAI 兼容的 `/v1/chat/completions`，流式（SSE）与非流式都支持；`stream` 缺省按 OpenAI 语义走非流式 JSON。
 - **工具调用**：完整支持 `tools` / `tool_choice`，流式与非流式都会回 `tool_calls` 与 `finish_reason:"tool_calls"`；多轮工具消息（`role:"tool"` 与 `tool_call_id`）原样转发。
-- **推理（思维链）**：对上游标记深度思考的模型默认开启 `enable_thinking`，流式透传 `delta.reasoning_content`，非流式回 `message.reasoning_content`；可用 `enable_thinking:false`、`reasoning_effort:"none"` 或 `thinking.type:"disabled"` 关闭。
+- **推理（思维链）**：对上游标记深度思考的模型默认开启 `enable_thinking`，流式透传 `delta.reasoning_content`，非流式回 `message.reasoning_content`；可用 `enable_thinking:false`、`reasoning_effort:"none"` 或 `thinking.type:"disabled"` 请求关闭（会原样下发给上游，是否完全抑制思维链取决于厂商模型实现，实测部分模型仅缩短不等于清零）。
 - **结构化输出**：透传 `response_format`（`json_object` 实测可用）与 `seed`。
 - **用量**：透传上游真实 `prompt_tokens` / `completion_tokens` / `total_tokens`，不写 0。
 - **模型目录**：运行时从服务端拉取真实模型清单（上下文窗口、输出上限、推理档位、价格），失败时才用内置兜底表并打 `fellBack` 标记；成功缓存 10 分钟、失败 30 秒、并发请求合并。纯文本通道，不声明视觉（见下）。

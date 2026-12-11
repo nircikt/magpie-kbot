@@ -115,6 +115,8 @@ expect(!/\|登录态\|/.test(harnessSrc), "AUTH_FAILURE_RE 无裸登录态分支
 // BUG #101：并发领取的取消必须打标，未取消的共享调用方独立重发。
 expect(activitySrc.includes("cancelled: true"), "claim 取消结果打 cancelled 标记", "BUG #101 回退：取消污染共享领取")
 expect(activitySrc.includes("!shared?.cancelled"), "claim 共享路径检测取消污染", "BUG #101 回退")
+// BUG #103：insufficient 不得裸匹配（权限/存储不足会误标余额耗尽）。
+expect(!/insufficient\|/.test(harnessSrc), "INSUFFICIENT_RE 无裸 insufficient 分支", "BUG #103 回退：权限不足被当额度不足")
 
 for (const check of checks) console.log(`${check.ok ? "✓" : "✗"} ${check.label}`)
 console.log(`\n通过 ${checks.filter((c) => c.ok).length} · 失败 ${failures.length}`)

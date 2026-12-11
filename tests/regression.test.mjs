@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { isAuthFailure, parseErrorPayload, wgOf, listModels, openChatStream, readUsage, readDailyBill, claimMemberGift } from "../src/harness.mjs"
+import { isAuthFailure, isInsufficient, parseErrorPayload, wgOf, listModels, openChatStream, readUsage, readDailyBill, claimMemberGift } from "../src/harness.mjs"
 import { evaluateActivity, todayClaimEvidence, claimGiftStatus } from "../src/activity.mjs"
 import { signatureText, signRequest, uopSignatureText } from "../src/signer.mjs"
 import { KbotPlugin } from "../index.mjs"
@@ -227,6 +227,17 @@ test("BUG-101: 并发领取首个调用方取消不污染第二个（独立重�
   const [r1, r2] = await Promise.all([p1, p2])
   assert.equal(r1.cancelled, true)
   assert.match(r2.message, /已领取 AI 会员赠送 30 天/)
+})
+
+test("BUG-103: insufficient 必须搭配额度语义，权限/存储不足不误标 insufficient_quota", () => {
+  for (const msg of ["余额不足", "积分不足", "额度不足", "次数不足", "insufficient credits", "insufficient quota", "quota exceeded", "out of balance", "Not enough tokens"]) {
+    assert.equal(isInsufficient(msg), true, `应识别为额度不足：${msg}`)
+  }
+  for (const msg of ["insufficient permissions", "insufficient storage space", "权限不足，请联系管理员", "insufficient data for rendering"]) {
+    assert.equal(isInsufficient(msg), false, `不应误标额度不足：${msg}`)
+  }
+  const err = parseErrorPayload(JSON.stringify({ error: { message: "insufficient permissions for this model" } }))
+  assert.notEqual(err?.insufficient, true)
 })
 
 test("BUG-100: 肯定句含'登录态'不误判鉴权失败；真实失效文案仍 401 expired", () => {

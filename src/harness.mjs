@@ -35,7 +35,9 @@ const TOTAL_MS = 600_000
 const AUTH_FAILURE_RE = /签名验证失败|鉴权失败|缺失\s*utdid|need\s*login|登录态(已)?(失效|过期|无效|异常|错误|不存在|不可用|丢失|校验失败|已退出)|登录已失效|登录已过期|AUTH_FAILED|NEED_LOGIN|token.{0,12}(expired|invalid)|未登录/i
 
 // 额度/余额耗尽类文案：这类 429 不该被网关指数重试，否则会放大成 30–50s 挂死（技能 A3）。
-const INSUFFICIENT_RE = /余额不足|积分不足|额度不足|次数不足|insufficient|exceeded.{0,20}(quota|credit)|quota.{0,10}exceeded|credit.{0,10}exceeded/i
+// BUG #103：裸 insufficient 会把 "insufficient permissions/storage" 误标余额耗尽——
+// 必须搭配额度语义词（credit/quota/balance/token/funds/budget/limit），中文三词保持宽匹配。
+const INSUFFICIENT_RE = /余额不足|积分不足|额度不足|次数不足|insufficient.{0,24}(credit|quota|balance|token|fund|budget|limit|points)|exceeded.{0,20}(quota|credit)|quota.{0,10}exceeded|credit.{0,10}exceeded|out of (credit|quota|balance)|not enough (credit|token|quota|balance|point)/i
 
 export function isAuthFailure(text) {
   return AUTH_FAILURE_RE.test(String(text ?? ""))

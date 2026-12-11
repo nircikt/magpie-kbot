@@ -1,5 +1,14 @@
 # 更新记录
 
+## 1.2.27
+
+第二十八轮全面自检：首次 live 功能扫描（网关 7 项）+ 插件级映射探针，发现 1 项确认 bug（insufficient 裸词误分类）；README 思维链措辞据实修正。
+
+- **insufficient 误分类（BUG #103）**：`INSUFFICIENT_RE` 裸 `insufficient` 把 "insufficient permissions" / "insufficient storage space" 误标 insufficient_quota（探针实证 6 例中 2 BAD），宿主会据此停止重试/误报余额耗尽。修复：英文 insufficient 必须搭配额度语义词（credit/quota/balance/token/fund/budget/limit/points），另补 `out of credit/quota/balance`、`not enough credit/token/quota/balance/point`；中文余额/积分/额度/次数不足保持宽匹配。修复后探针 6/6 OK，"Not enough tokens" 等真实耗尽文案仍识别。
+- **README 思维链措辞据实修正**：live 网关实测四种关闭信号（enable_thinking:false / reasoning_effort:none / thinking.type:disabled / reasoning:false）后 reasoning_tokens 仅 30→21~28（未清零）；插件级探针证实四种信号都正确映射为上游 enable_thinking:false——是上游模型不完全抑制，非插件丢参。README 改为"请求关闭（原样下发，是否完全抑制取决于厂商模型实现）"，不再宣称可关闭。
+- **live 功能扫描全绿**：tools 非流式（finish=tool_calls、arguments 完整）/ tools 流式（name 单帧不重复、args 拼接正确）/ 多轮 tool 消息（引用工具结果作答）/ response_format json_object（合法 JSON）/ 未知模型 404 model_not_found / 非文本 content 被宿主前置拦截（502 modality 提示，符合 image:false 声明）。
+- 静态守卫 +1（INSUFFICIENT_RE 无裸 insufficient），check 60→61；测试 88→89。
+
 ## 1.2.26
 
 第二十七轮全面自检：1 项确认缺陷（credentialOf 注释声称未实现且前提错误的"缓存键归一"），修正注释；并把历轮 bug 类固化为 9 条静态守卫（check 51→60），守卫灵敏度经破坏性副本实证。
