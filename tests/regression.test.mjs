@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 
 import { isAuthFailure, parseErrorPayload, wgOf, listModels, openChatStream, readUsage, readDailyBill, claimMemberGift } from "../src/harness.mjs"
-import { evaluateActivity, todayClaimEvidence } from "../src/activity.mjs"
+import { evaluateActivity, todayClaimEvidence, claimGiftStatus } from "../src/activity.mjs"
 import { signatureText, signRequest, uopSignatureText } from "../src/signer.mjs"
 import { KbotPlugin } from "../index.mjs"
 import { jsonCompletion, encodeUsageChunk } from "../src/protocol.mjs"
@@ -212,6 +212,21 @@ test("插件导出 checkin 活动钩子", async () => {
   assert.equal(typeof plugin.auth.checkin, "function")
   const r = await plugin.auth.checkin(async () => ({ key: "" }))
   assert.equal(r.outcome, "inactive")
+})
+
+test("BUG-101: 并发领取首个调用方取消不污染第二个（独立重发）", async () => {
+  const fake = async (input, init) => {
+    if (init?.signal?.aborted) throw new DOMException("This operation was aborted", "AbortError")
+    await new Promise((r) => setTimeout(r, 20))
+    return new Response(JSON.stringify({ code: 2000000, data: { status: "CLAIMED", days: 30 } }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const auth = { key: JSON.stringify({ nickname: "t", userId: "9", utdId: "axT79claim-" + Math.random().toString(36).slice(2), kpsWg: "k", signWg: "s", vcode: "1" }) }
+  const getAuth = async () => auth
+  const p1 = claimGiftStatus(getAuth, { signal: AbortSignal.abort(), fetcher: fake })
+  const p2 = claimGiftStatus(getAuth, { fetcher: fake })
+  const [r1, r2] = await Promise.all([p1, p2])
+  assert.equal(r1.cancelled, true)
+  assert.match(r2.message, /已领取 AI 会员赠送 30 天/)
 })
 
 test("BUG-100: 肯定句含'登录态'不误判鉴权失败；真实失效文案仍 401 expired", () => {

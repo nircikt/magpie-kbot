@@ -193,7 +193,12 @@ export async function claimGiftStatus(getAuth, { signal, fetcher } = {}) {
   if (!credential?.utdId) return { message: "凭据缺少设备标识，请重新登录" }
   if (typeof fetcher === "function") credential.fetcher = fetcher
   const claimKey = `${credential.utdId || ""}#${credential.userId || ""}`
-  if (claimInflight.has(claimKey)) return claimInflight.get(claimKey)
+  if (claimInflight.has(claimKey)) {
+    const shared = await claimInflight.get(claimKey)
+    // BUG #101（#69 同款）：首个调用方取消会污染共享结果——本调用方没被取消就独立重发，
+    // 不把别人的「已取消」当自己的领取失败。
+    if (!shared?.cancelled || signal?.aborted) return shared
+  }
   const task = (async () => {
     try {
       const r = await claimMemberGift(credential, { signal })
@@ -207,6 +212,8 @@ export async function claimGiftStatus(getAuth, { signal, fetcher } = {}) {
       }
       return { message: `服务端返回未知状态：${r.status || "(空)"}${r.reason ? " · " + r.reason : ""}` }
     } catch (error) {
+      // 宿主取消不是领取失败：打标让共享的未取消调用方独立重发（BUG #101）。
+      if (signal?.aborted) return { message: "已取消", cancelled: true }
       return { message: `领取失败：${String(error?.message || error)}` }
     } finally {
       claimInflight.delete(claimKey)
