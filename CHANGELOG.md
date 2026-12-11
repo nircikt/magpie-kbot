@@ -5,7 +5,7 @@
 第九轮全面自检：2 项确认 bug，先复现后修复。
 
 - **跨实例传输串扰（BUG #82）**：工厂用模块级 configureFetch 全局覆盖注入 fetch，后建实例会抢走先建实例的传输（探针 A=0 B=1）。现传输随实例：凭据对象携带本工厂 fetcher，harness 新增 fetchOf(account) 按账号取用；uop/登录页/活动链路全部改为显式 fetcher 参数；模块级注入只作旧测试兜底。修复后 A=1 B=0。
-- **登录页 GET 接口 DNS rebinding 缺口（BUG #83）**：来源三重校验只 guard POST，GET /api/qr 与 /api/qr/poll 不验 Host/Origin/Referer——rebinding 下攻击者域名即「同源」，可读出二维码 token 与轮询票据（探针 Host=evil.example → 200+token）。现三重校验前移到所有 /api/* 入口（含 GET），POST 另加一次性 nonce。修复后 evil Host → 403，回�� Host → 200 正常。
+- **登录页 GET 接口 DNS rebinding 缺口（BUG #83）**：来源三重校验只 guard POST，GET /api/qr 与 /api/qr/poll 不验 Host/Origin/Referer——rebinding 下攻击者域名即「同源」，可读出二维码 token 与轮询票据（探针 Host=evil.example → 200+token）。现三重校验前移到所有 /api/* 入口（含 GET），POST 另加一次性 nonce。修复后 evil Host → 403，回环 Host → 200 正常。
 - 测试 69→71，check 51/0。
 
 ## 1.2.7
