@@ -401,11 +401,22 @@ export async function KbotPlugin(_input, options) {
             let body
             try { body = await request.json() } catch { return errorResponse("请求体不是 JSON", 400) }
             const models = await modelsFor(credential)
-            const requested = models.find((item) => item.model === body.model) || models.find((item) => item.name === body.model) || models[0]
-            if (!requested) return errorResponse("模型目录为空，无法确定上游模型", 404)
+            // BUG #87：未知模型必须 404 model_not_found，绝不静默替换成目录第一个模型——
+            // 拼错模型名的用户会拿到另一个模型的回答且毫无提示。
+            if (!body.model) return errorResponse("缺少 model 字段", 400)
+            const requested = models.find((item) => item.model === body.model) || models.find((item) => item.name === body.model)
+            if (!requested) {
+              return errorResponse(`模型不存在：${body.model}。可用模型：${models.map((item) => item.model).join("、")}`, 404, { type: "model_not_found" })
+            }
             const completionId = newCompletionId()
+            // BUG #88：content 数组里的非文本部分（图片/音频等）本通道不支持，必须 400 明示，
+            // 不能静默丢图后让模型在缺失输入的情况下作答（声明 image=false 只挡宿主，挡不住直连客户端）。
+            const rawMessages = body.messages ?? []
+            if (rawMessages.some((message) => Array.isArray(message?.content) && message.content.some((part) => part?.type !== "text"))) {
+              return errorResponse("本通道仅支持文本输入：检测到非文本 content 部分（图片/音频等），请改用文本描述后重试", 400)
+            }
             // tool 消息的 content 允许为空；带 tool_calls 的 assistant 消息同理，不能按 content 过滤掉。
-            const messages = withOfficialFirstLine((body.messages ?? []).map((message) => {
+            const messages = withOfficialFirstLine(rawMessages.map((message) => {
               const role = message.role === "developer" ? "system" : message.role
               const content = typeof message.content === "string"
                 ? message.content

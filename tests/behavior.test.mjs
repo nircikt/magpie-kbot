@@ -334,6 +334,36 @@ test("未声明 stream 时按 OpenAI 语义走非流式 JSON", async () => {
   })
 })
 
+test("BUG-87: 未知模型 404 model_not_found，不静默替换成目录第一个模型", async () => {
+  await withFakeUpstream(async () => {
+    const plugin = await KbotPlugin()
+    const loader = await plugin.auth.loader(async () => freshAuth())
+    const response = await loader.fetch(request({ model: "no-such-model", messages: [{ role: "user", content: "hi" }] }))
+    assert.equal(response.status, 404)
+    const body = await response.json()
+    assert.equal(body.error.type, "model_not_found")
+    assert.match(body.error.message, /no-such-model/)
+    const missing = await loader.fetch(request({ messages: [{ role: "user", content: "hi" }] }))
+    assert.equal(missing.status, 400)
+  })
+})
+
+test("BUG-88: content 数组含非文本部分时 400 明示，不静默丢图作答", async () => {
+  await withFakeUpstream(async () => {
+    const plugin = await KbotPlugin()
+    const loader = await plugin.auth.loader(async () => freshAuth())
+    const response = await loader.fetch(request({
+      model: "qwen3.8-flash",
+      messages: [{ role: "user", content: [{ type: "text", text: "看图" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }],
+    }))
+    assert.equal(response.status, 400)
+    assert.match((await response.json()).error.message, /仅支持文本/)
+    // 纯文本数组仍合法放行
+    const ok = await loader.fetch(request({ model: "qwen3.8-flash", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }))
+    assert.equal(ok.status, 200)
+  })
+})
+
 test("未登录时 loader 给真实 401 并标 signIn=expired", async () => {
   const plugin = await KbotPlugin()
   const loader = await plugin.auth.loader(async () => null)
