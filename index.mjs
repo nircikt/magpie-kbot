@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { readAccount } from "./src/account.mjs"
 import { chat, consumeChatStream, isAuthFailure, listModels, openChatStream, readUsage, TOTAL_MS } from "./src/harness.mjs"
 import { checkinStatus, claimGiftStatus } from "./src/activity.mjs"
-import { encodeChunk, encodeDone, encodeUsageChunk, errorResponse, jsonCompletion, newCompletionId, sseHeaders } from "./src/protocol.mjs"
+import { encodeChunk, encodeDone, encodeUsageChunk, errorResponse, jsonCompletion, newCompletionId, resolveFinishReason, sseHeaders } from "./src/protocol.mjs"
 import { basicInfoByTicket, newUtdId } from "./src/uop.mjs"
 import { wsgEncrypt } from "./src/wsg.mjs"
 
@@ -550,14 +550,16 @@ export async function KbotPlugin(_input, options) {
                 try {
                   push(encodeChunk(completionId, modelId, { delta: { role: "assistant" } }))
                   // onFrame 原样透传上游 delta：tool_calls / reasoning 帧不再被丢弃。
-                  const { usage, finishReason } = await consumeChatStream(upstream, {
+                  const { usage, finishReason, toolCalls } = await consumeChatStream(upstream, {
                     signal: abortController.signal,
                     // BUG #109：流式也要总时长上限——上游每 <60s 滴一帧会一直续空闲看门狗，
                     // 没有硬上限就永不收口（battle-tested L14）。与非流式 chat() 同口径 600s。
                     totalMs: TOTAL_MS,
                     onFrame: (delta) => push(encodeChunk(completionId, modelId, { delta })),
                   })
-                  push(encodeChunk(completionId, modelId, { finishReason: finishReason || "stop" }))
+                  // BUG #113：与非流式同一条规则——上游 length/content_filter 不得被 tool_calls 覆盖，
+                  // 上游 stop/缺失且有工具调用时才推断 tool_calls（此前流式恒发 stop，两条路径不一致）。
+                  push(encodeChunk(completionId, modelId, { finishReason: resolveFinishReason(finishReason, Boolean(toolCalls?.length)) }))
                   // 透传上游真实 token 用量，宿主/账本不再记为 0。
                   if (usage) push(encodeUsageChunk(completionId, modelId, usage))
                   push(encodeDone())

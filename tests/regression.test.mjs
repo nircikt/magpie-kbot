@@ -5,7 +5,7 @@ import { isAuthFailure, isInsufficient, parseErrorPayload, wgOf, listModels, ope
 import { evaluateActivity, todayClaimEvidence, claimGiftStatus } from "../src/activity.mjs"
 import { signatureText, signRequest, uopSignatureText } from "../src/signer.mjs"
 import { KbotPlugin } from "../index.mjs"
-import { jsonCompletion, encodeUsageChunk } from "../src/protocol.mjs"
+import { jsonCompletion, encodeUsageChunk, resolveFinishReason } from "../src/protocol.mjs"
 import { startLoginPage } from "../src/login-page.mjs"
 import { readAccount } from "../src/account.mjs"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
@@ -51,6 +51,47 @@ test("BUG-111: 只有残缺/没有账号时仍如实报错，不谎报成功", (
   withAccountStore({ extB: FULL_ACCOUNT }, (root) => {
     assert.equal(readAccount(root).nickname, "完整账号", "单一完整账号照常导入")
   })
+})
+
+// BUG-113：上游真实 finish_reason 不得被 tool_calls 推断覆盖（截断的工具调用会被当完整结果执行）。
+test("BUG-113: 有 tool_calls 时上游 length/content_filter 必须保留，stop/缺失才推断 tool_calls", () => {
+  const tc = [{ id: "t1", type: "function", function: { name: "read_file", arguments: '{"path":"/a/b' } }]
+  const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+  const reasonOf = (toolCalls, finishReason) => jsonCompletion("id1", "m1", "", usage, toolCalls, "", finishReason).choices[0].finish_reason
+  assert.equal(reasonOf(tc, "length"), "length", "截断必须保留 length")
+  assert.equal(reasonOf(tc, "content_filter"), "content_filter", "内容过滤必须保留")
+  assert.equal(reasonOf(tc, "stop"), "tool_calls", "上游 stop 且有工具调用才推断 tool_calls")
+  assert.equal(reasonOf(tc, undefined), "tool_calls")
+  assert.equal(reasonOf(null, "length"), "length", "纯文本路径不回归（#97）")
+  assert.equal(reasonOf(null, undefined), "stop")
+  assert.equal(resolveFinishReason("null", true), "tool_calls", "字符串 null 视为未表态")
+  assert.equal(resolveFinishReason("", false), "stop")
+})
+
+test("BUG-113: 流式客户端可见 finish_reason 与非流式同规则", async () => {
+  const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+  for (const [upstream, expected] of [["length", "length"], ["content_filter", "content_filter"], ["stop", "tool_calls"]]) {
+    const stub = async (url) => {
+      if (String(url).includes("/harness/models")) {
+        return new Response(JSON.stringify({ data: { models: [{ model: "m1", name: "M1", show: true }] } }), { status: 200, headers: { "content-type": "application/json" } })
+      }
+      const frames = [
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "t1", type: "function", function: { name: "f", arguments: "{}" } }] } }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: upstream }], usage },
+      ]
+      const body = frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("") + "data: [DONE]\n\n"
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    const plugin = await KbotPlugin({}, { fetch: stub })
+    const loader = await plugin.auth.loader(async () => ({ key: JSON.stringify({ utdId: "axT79test0000000000", userId: "1", nickname: "t" }) }))
+    const r = await loader.fetch(new Request("https://browser-agent-api.quark.cn/v1/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "m1", stream: true, messages: [{ role: "user", content: "hi" }] }),
+    }))
+    const text = await r.text()
+    const reasons = [...text.matchAll(/"finish_reason":"?([a-z_]+)"?/g)].map((m) => m[1]).filter((v) => v !== "null")
+    assert.deepEqual(reasons, [expected], `上游 ${upstream} 客户端必须看到 ${expected}`)
+  }
 })
 
 // BUG-112 共用：带桩传输的插件 loader，记录真正打上游的请求体。
@@ -564,9 +605,11 @@ test("BUG-97: 非流式透传上游 finish_reason（length 不被改写成 stop�
   const res = await loader.fetch(req)
   const json = await res.json()
   assert.equal(json.choices[0].finish_reason, "length")
-  // 单元层：缺省仍 stop，tool_calls 优先。
+  // 单元层：缺省仍 stop；有工具调用且上游 stop/缺失才推断 tool_calls。
   assert.equal(jsonCompletion("id", "m", "x", undefined).choices[0].finish_reason, "stop")
-  assert.equal(jsonCompletion("id", "m", "", undefined, [{ id: "t", type: "function", function: { name: "f", arguments: "{}" } }], undefined, "length").choices[0].finish_reason, "tool_calls")
+  // BUG #113：此前这里断言 length 被改写成 tool_calls（把截断的工具调用当完整结果），已按统一规则更正。
+  assert.equal(jsonCompletion("id", "m", "", undefined, [{ id: "t", type: "function", function: { name: "f", arguments: "{}" } }], undefined, "length").choices[0].finish_reason, "length")
+  assert.equal(jsonCompletion("id", "m", "", undefined, [{ id: "t", type: "function", function: { name: "f", arguments: "{}" } }], undefined, "stop").choices[0].finish_reason, "tool_calls")
 })
 
 test("BUG-95: 200 + 非 SSE content-type + body stall，openChatStream 按 5s 超时而非挂死", async (t) => {

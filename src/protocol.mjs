@@ -26,6 +26,18 @@ export function encodeDone() {
   return "data: [DONE]\n\n"
 }
 
+/**
+ * BUG #113：上游真实 finish_reason 优先于 tool_calls 推断。
+ * 原先「有 tool_calls 就无条件写 tool_calls」会把 length/content_filter 截断当成完整工具调用，
+ * agent 拿半截 arguments 去执行（与 #97 同一类改写，只是发生在工具分支）。
+ * 上游说 stop 或没说时，有工具调用才推断为 tool_calls；流式与非流式共用这一条规则。
+ */
+export function resolveFinishReason(finishReason, hasToolCalls) {
+  const reason = typeof finishReason === "string" && finishReason && finishReason !== "null" ? finishReason : ""
+  if (reason && reason !== "stop") return reason
+  return hasToolCalls ? "tool_calls" : (reason || "stop")
+}
+
 export function jsonCompletion(id, model, text, usage, toolCalls, reasoning, finishReason) {
   const message = { role: "assistant", content: text || (toolCalls?.length ? null : "") }
   if (toolCalls?.length) message.tool_calls = toolCalls
@@ -38,7 +50,7 @@ export function jsonCompletion(id, model, text, usage, toolCalls, reasoning, fin
     model,
     // BUG #97：上游 finish_reason（length/content_filter 等）必须透传，改写成 stop
     // 会让宿主把截断输出当完整回答（流式路径早已透传，非流式此前丢失）。
-    choices: [{ index: 0, message, finish_reason: toolCalls?.length ? "tool_calls" : (finishReason || "stop") }],
+    choices: [{ index: 0, message, finish_reason: resolveFinishReason(finishReason, Boolean(toolCalls?.length)) }],
     // 上游 SSE 最后一帧带真实 usage；缺失时才回退 0，不再无条件写死。
     usage: normalizeUsage(usage),
   }

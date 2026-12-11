@@ -112,6 +112,11 @@ expect(/!Array\.isArray\(rawMessages\) \|\| rawMessages\.length === 0/.test(inde
 expect(/typeof message\.role !== "string" \|\| !message\.role/.test(indexSrc), "messages 每项 role 校验", "BUG #112 回退：null 项读 role 崩")
 expect(/if \(!messages\.length\)/.test(indexSrc), "过滤后为空也 400", "BUG #112 回退：空 messages 打上游")
 expect(!/const rawMessages = body\.messages \?\? \[\]/.test(indexSrc), "不再用 ?? [] 掩盖畸形输入", "BUG #112 回退")
+// BUG #113：上游真实 finish_reason 优先于 tool_calls 推断，流式与非流式共用一条规则。
+expect(/export function resolveFinishReason/.test(protocolSrc), "resolveFinishReason 统一规则存在", "BUG #113 回退：length 被改写成 tool_calls")
+expect(/finish_reason: resolveFinishReason\(finishReason, Boolean\(toolCalls\?\.length\)\)/.test(protocolSrc), "非流式走统一规则", "BUG #113 回退")
+expect(/finishReason: resolveFinishReason\(finishReason, Boolean\(toolCalls\?\.length\)\)/.test(indexSrc), "流式走统一规则", "BUG #113 回退：两条路径不一致")
+expect(!/toolCalls\?\.length \? "tool_calls" : \(finishReason \|\| "stop"\)/.test(protocolSrc), "不再无条件用 tool_calls 覆盖上游原因", "BUG #113 回退")
 // BUG #93/#95：meta/错误体读取必须全部纳入 withTimeout（headers 后 body stall 不得挂死）。
 expect((harnessSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 5, "harness 全部 response.text() 有超时兜底（≥5 处）", "BUG #93/#95 回退：body stall 会挂死")
 expect((uopSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 1, "uop response.text() 有超时兜底", "BUG #93 回退")

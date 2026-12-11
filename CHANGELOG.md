@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.2.34
+
+第三十五轮 fresh-eyes 自检：发现并修复 1 项工具调用截断被掩盖的缺口（#113）。
+
+- **#113 有 tool_calls 时上游 finish_reason 被无条件改写成 tool_calls**：`jsonCompletion` 的 `toolCalls?.length ? "tool_calls" : (finishReason || "stop")` 让 `length`（max_tokens 截断）与 `content_filter` 在工具分支被吞掉。探针实证：半截 arguments `{"path":"/a/b` 配上 `finish_reason:"tool_calls"`，agent 会把不完整调用当完整结果去执行。这是 #97 同一类改写，只是发生在工具分支。修复：新增 `resolveFinishReason(finishReason, hasToolCalls)` 统一规则——上游真实非 stop 原因优先，上游 stop/缺失且有工具调用才推断 tool_calls；流式分支同步改用该规则（此前流式恒发 stop，两条路径不一致）。
+- 修复后探针：非流式 length→**length**、content_filter→**content_filter**、stop/缺失→tool_calls、纯文本路径不变；流式客户端可见值 **length / tool_calls / content_filter** 与非流式一致。
+- 更正一条锁定旧行为的既有断言（#97 测试里顺带断言 length→tool_calls），改为 length 并补 stop→tool_calls。
+- 回归测试 101→103，静态守卫 85→89。
+- `node --test` 103/103、`check.mjs` 89/0、FFFD 扫描 0。
+
 ## 1.2.33
 
 第三十四轮 fresh-eyes 自检：发现并修复 1 项 chat 入口输入校验缺口（#112）。
