@@ -214,6 +214,21 @@ test("插件导出 checkin 活动钩子", async () => {
   assert.equal(r.outcome, "inactive")
 })
 
+test("BUG-95: 200 + 非 SSE content-type + body stall，openChatStream 按 5s 超时而非挂死", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const stall = () => new Response(new ReadableStream({ start() {} }), { status: 200, headers: { "content-type": "application/json" } })
+  const account = { utdId: "axT79nonSSE", userId: "1", kpsWg: "k", signWg: "s", vcode: "1", fetcher: async () => stall() }
+  let result = "pending"
+  openChatStream(account, { model: "m", messages: [{ role: "user", content: "hi" }] })
+    .then(() => { result = "resolved" }, (e) => { result = e.status })
+  await new Promise((r) => setImmediate(r))
+  t.mock.timers.tick(5_000)
+  await new Promise((r) => setImmediate(r))
+  await new Promise((r) => setImmediate(r))
+  // 超时后错误体按空串处理，走 502「上游返回非 SSE」分支。
+  assert.equal(result, 502, `应拒绝而不是挂起：${result}`)
+})
+
 test("BUG-94: next_grant_at 秒级 epoch 归一到毫秒，发放日期不再显示 1970", () => {
   const sec = 1767312000 // 2026-01-02 00:00 UTC
   const r = evaluateActivity({ next_grant_at: sec }, Date.now(), null)

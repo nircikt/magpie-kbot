@@ -270,7 +270,9 @@ export async function openChatStream(account, { model, messages, extra = {}, sig
   }
   const contentType = response.headers.get("content-type") || ""
   if (!contentType.includes("text/event-stream")) {
-    const text = await response.text()
+    // BUG #95：#93 的漏网点——200 + 非 SSE content-type 的错误体读取同样要有界，
+    // body stall 时按空体走 502 分支而不是永久挂起。
+    const text = await withTimeout(response.text(), 5_000, "上游错误体读取超时（5000ms）", 504, ttfbController).catch(() => "")
     const err = parseErrorPayload(text) || new Error(text.slice(0, 300) || "请求失败：上游返回非 SSE")
     err.status = err.status || 502
     throw err
