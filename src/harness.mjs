@@ -30,7 +30,9 @@ const TOTAL_MS = 600_000
 
 // 真实上游用这些文案表示登录态失效；命中后宿主应标 signIn:expired 让用户重登。
 // 网络层失败（超时/ECONNREFUSED/代理错）绝不在此列，避免误标（KNOWN_ISSUES 陷阱 #84/#85）。
-const AUTH_FAILURE_RE = /签名验证失败|鉴权失败|缺失\s*utdid|need\s*login|登录态|登录已失效|登录已过期|AUTH_FAILED|NEED_LOGIN|token.{0,12}(expired|invalid)|未登录/i
+// BUG #100：裸"登录态"过宽——"登录态正常/有效"等肯定句会被误判 401 expired，
+// 必须锚定失败语境词；HTTP 401 本身仍由状态码分支兜底标 expired，不漏真实失效。
+const AUTH_FAILURE_RE = /签名验证失败|鉴权失败|缺失\s*utdid|need\s*login|登录态(已)?(失效|过期|无效|异常|错误|不存在|不可用|丢失|校验失败|已退出)|登录已失效|登录已过期|AUTH_FAILED|NEED_LOGIN|token.{0,12}(expired|invalid)|未登录/i
 
 // 额度/余额耗尽类文案：这类 429 不该被网关指数重试，否则会放大成 30–50s 挂死（技能 A3）。
 const INSUFFICIENT_RE = /余额不足|积分不足|额度不足|次数不足|insufficient|exceeded.{0,20}(quota|credit)|quota.{0,10}exceeded|credit.{0,10}exceeded/i

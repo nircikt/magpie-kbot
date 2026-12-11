@@ -214,6 +214,20 @@ test("插件导出 checkin 活动钩子", async () => {
   assert.equal(r.outcome, "inactive")
 })
 
+test("BUG-100: 肯定句含'登录态'不误判鉴权失败；真实失效文案仍 401 expired", () => {
+  for (const text of ["登录态正常", "登录态有效，欢迎回来", "保持登录态即可继续使用"]) {
+    assert.equal(isAuthFailure(text), false, `肯定句不得判鉴权失败：${text}`)
+    const err = parseErrorPayload(JSON.stringify({ message: text }))
+    assert.notEqual(err?.status, 401, `肯定句不得标 401：${text}`)
+    assert.notEqual(err?.signIn, "expired", `肯定句不得标 expired：${text}`)
+  }
+  for (const text of ["登录态已失效", "登录态过期，请重新登录", "登录态无效", "NEED_LOGIN", "签名验证失败", "缺失utdid", "token has expired", "未登录"]) {
+    const err = parseErrorPayload(JSON.stringify({ message: text }))
+    assert.equal(err?.status, 401, `真实失效必须 401：${text}`)
+    assert.equal(err?.signIn, "expired")
+  }
+})
+
 test("BUG-97: 非流式透传上游 finish_reason（length 不被改写成 stop）", async () => {
   const SSE = [
     'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"partial"}}]}',
