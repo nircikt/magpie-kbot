@@ -398,7 +398,17 @@ export async function KbotPlugin(_input, options) {
           apiKey: "no-auth",
           headers: {},
           async fetch(input, init) {
-            const request = input instanceof Request ? input : new Request(input, init)
+            // BUG #118：fetch(input, init) 的契约是 init 覆盖合并到 input 上。
+            // 原先按「input 已是 Request 就直接用」短路，把 init 整个丢掉：宿主/SDK 用
+            // (Request, {signal}) 传取消信号时实测仍打上游并计费（200/upstream=1，期望 499/0），
+            // init 的 body/headers 覆盖也被忽略。
+            // 统一走 new Request(input, init)，与全局 fetch 同语义；构造失败给 400 而非抛给宿主。
+            let request
+            try {
+              request = new Request(input, init)
+            } catch (error) {
+              return errorResponse(`请求无法构造：${error?.message || error}`, 400)
+            }
             // 客户端早已断开：任何路由都不再打上游（含目录发现），直接 499。
             if (request.signal?.aborted) return errorResponse("客户端已取消", 499)
             const url = new URL(request.url)

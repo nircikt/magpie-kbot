@@ -147,6 +147,10 @@ expect(/const claimInflight = globalThis\[Symbol\.for\("magpie\.kbot\.claim"\)\]
 expect(!/^const claimInflight = new Map\(\)/m.test(activitySrc), "claim 单飞不再是模块级 Map", "BUG #115 回退")
 // BUG #116：请求体非对象（null/字符串/数字/布尔/数组）必须在边界 400，不让 body.model 崩 loader。
 expect(/if \(!body \|\| typeof body !== "object" \|\| Array\.isArray\(body\)\) return errorResponse\("请求体必须是 JSON 对象", 400\)/.test(indexSrc), "loader 请求体形状守卫", "BUG #116 回退：null body 抛 TypeError")
+// BUG #118：fetch(input, init) 必须合并 init（取消信号/body/headers），不能在 input 是 Request 时丢掉 init。
+expect(/request = new Request\(input, init\)/.test(indexSrc), "loader 统一 new Request(input, init) 合并", "BUG #118 回退：init 取消信号被丢，已取消仍计费")
+expect(!/input instanceof Request \? input : new Request\(input, init\)/.test(indexSrc), "loader 不再短路丢弃 init", "BUG #118 回退")
+expect(/return errorResponse\(`请求无法构造：\$\{error\?\.message \|\| error\}`, 400\)/.test(indexSrc), "Request 构造失败给 400", "BUG #118 回退：构造异常抛给宿主")
 // BUG #117：登录页请求体按 Buffer 收齐再解码；非对象 payload 归一为 {}，不泄漏裸 TypeError。
 expect(loginSrc.includes("Buffer.concat(chunks).toString(\"utf8\")"), "登录页请求体整体解码", "BUG #117 回退：跨分块 UTF-8 被截断")
 expect(!/body \+= chunk/.test(loginSrc), "登录页不再逐块拼字符串", "BUG #117 回退")

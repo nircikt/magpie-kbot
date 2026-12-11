@@ -1,5 +1,19 @@
 # 更新记录
 
+## 1.2.39
+
+第四十轮 fresh-eyes 自检：发现并修复 loader 丢弃 fetch init 的 1 项真 bug（#118）。
+
+- **#118 `loader.fetch(Request, init)` 把 init 整个丢掉**：`index.mjs` 原写法按「input 已是 Request 就直接用」短路，只有 input 是字符串时才 `new Request(input, init)`。这违反 fetch 的合并语义——init 必须覆盖到 input 上。后果实测（桩传输 + 17 例边界探针）：
+  - 宿主/SDK 用 `(Request, {signal})` 传**已取消**的信号 → **`status=200 upstream=1`**（期望 499/0）：客户端早已断开，请求照样打上游并计费，取消通道完全失效。
+  - init 里覆盖的 body 被忽略 → 实际发出的仍是 Request 自带的旧 body（探针 `sentModel=m1`，init 指定的是 m2）。
+  - init 里的 headers 覆盖同样被丢弃。
+- 修复：统一 `request = new Request(input, init)`（与全局 fetch 同语义，input 为字符串或 Request 都正确合并），并用 try/catch 包住构造——body 已被消费等构造失败给 **400「请求无法构造：…」**，不把 TypeError 抛给宿主。
+- 修复后探针：`(Request, {signal:已abort})` → **499 / upstream=0**；init body 覆盖 → **生效**；Request 自带已 abort 信号 → **499 / 0**；init headers → 200 正常；已消费 body 的 Request → **400 / 0**（不再抛异常）。其余 12 例（content 文本数组拼接、空文本 400、null part 400、max_tokens=0、temperature=null、stream 字符串、按 name 选模型、developer→system、空 tools、空 content 的 tool 消息、reasoning_effort=none、非思考模型关闭信号）行为全部不变。
+- 顺带核查无缺口：`protocol.mjs`（resolveFinishReason/normalizeUsage/errorResponse 的 Retry-After）、`signer.mjs`、`account.mjs`（#111 完整优先 + #96 表文件回填）、`wgOf` 扫码路径现算 wg 三元组、`parseErrorPayload`/`parseRetryAfter`（#107 封顶 600）、`listModels` 连接层重试一次、`openChatStream` 两阶段错误码与 401 signIn、`consumeChatStream` 看门狗与 EOF 冲刷、`activity.mjs` 流水实证与单飞 Map、`cardActions:true` 在位。
+- 回归测试 107→108，静态守卫 100→103。
+- `node --test` 108/108、`check.mjs` 103/0、FFFD 扫描 0。
+
 ## 1.2.38
 
 第三十九轮 fresh-eyes 自检：发现并修复登录页请求体读取的 2 项缺口（#117，含一项 #116 同类）。

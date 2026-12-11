@@ -204,8 +204,42 @@ async function withStubLoader() {
     const text = await r.text()
     return { status: r.status, calls: captured.length, sent: captured[0]?.messages, error: /"error"/.test(text) ? JSON.parse(text).error?.message : "" }
   }
-  return { call }
+  return { call, loader, captured }
 }
+
+// BUG-118：fetch(input, init) 必须把 init 覆盖合并到 Request 上——取消信号/body/headers 都不能被丢掉。
+test("BUG-118: loader.fetch(Request, init) 尊重 init 的取消信号与 body 覆盖，构造失败给 400", async () => {
+  const { loader, captured } = await withStubLoader()
+  const URL_CHAT = "https://browser-agent-api.quark.cn/v1/chat/completions"
+  const base = { model: "m1", messages: [{ role: "user", content: "hi" }] }
+  const req = () => new Request(URL_CHAT, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(base) })
+
+  captured.length = 0
+  const ac = new AbortController(); ac.abort()
+  const cancelled = await loader.fetch(req(), { signal: ac.signal })
+  assert.equal(cancelled.status, 499, "init 里已取消的信号必须短路，不打上游计费")
+  assert.equal(captured.length, 0)
+
+  captured.length = 0
+  const overridden = await loader.fetch(req(), { method: "POST", body: JSON.stringify({ ...base, messages: [{ role: "user", content: "init-override" }] }) })
+  assert.equal(overridden.status, 200)
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].messages.at(-1).content, "init-override", "init 的 body 必须覆盖 Request 自带的 body")
+
+  captured.length = 0
+  const own = new AbortController(); own.abort()
+  const ownSignal = await loader.fetch(new Request(URL_CHAT, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(base), signal: own.signal }))
+  assert.equal(ownSignal.status, 499, "Request 自带的已取消信号同样必须短路")
+  assert.equal(captured.length, 0)
+
+  captured.length = 0
+  const consumed = req()
+  await consumed.text()
+  const broken = await loader.fetch(consumed)
+  assert.equal(broken.status, 400, "body 已消费的 Request 必须 400，不得抛给宿主")
+  assert.equal(captured.length, 0)
+  assert.match((await broken.json()).error.message, /请求无法构造/)
+})
 
 test("BUG-112: 畸形 messages 必须 400 且不打上游，不得抛 TypeError 崩 loader", async () => {
   const { call } = await withStubLoader()
