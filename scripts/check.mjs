@@ -110,6 +110,11 @@ expect(protocolSrc.includes("reasoning, finishReason)"), "jsonCompletion 接收 
 // BUG #98：登录页传输随实例，不得复活模块级 pageFetch。
 expect(!loginSrc.includes("let pageFetch"), "登录页无模块级 pageFetch", "BUG #98 回退：并发实例互相接管传输")
 expect(loginSrc.includes("qrToken(instanceFetch)"), "登录页 QR 走实例 fetcher", "BUG #98 回退")
+// BUG #110：本地登录页 POST 体必须有体积上限与到达超时（无上限累积可被打爆内存 / 慢速滴流挂死）。
+expect(loginSrc.includes("BODY_MAX_BYTES") && /bodyBytes > BODY_MAX_BYTES/.test(loginSrc), "登录页 POST 体体积上限", "BUG #110 回退：8MB 体照单全收")
+expect(/rejectBody\(response, request, 413/.test(loginSrc), "超限回 413 并停读销毁", "BUG #110 回退")
+expect(loginSrc.includes("BODY_MS") && /rejectBody\(response, request, 408/.test(loginSrc), "登录页请求体到达超时 408", "BUG #110 回退：慢速滴流挂住 handler")
+expect(/request\.on\("error"/.test(loginSrc), "请求流 error 有守卫并清超时", "BUG #110 回退：未捕获流错误")
 // BUG #100：鉴权文案分类必须锚定失败语境，裸"登录态"会误标肯定句。
 expect(harnessSrc.includes("登录态(已)?("), "AUTH_FAILURE_RE 的登录态分支锚定失败词", "BUG #100 回退：肯定句误标 expired")
 expect(!/\|登录态\|/.test(harnessSrc), "AUTH_FAILURE_RE 无裸登录态分支", "BUG #100 回退")

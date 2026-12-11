@@ -13,6 +13,10 @@ const UTDID = newUtdId()
 // BUG #98（#82 同类残留）：pageFetch 原是模块级——两个实例并发开登录页时，后开的
 // 会接管先开页面的上游传输。现传输由 startLoginPage 按实例贯穿所有助手，不再共享可变全局。
 const UPSTREAM_MS = 20_000
+// BUG #110：本地登录页 POST 体上限与到达超时。合法载荷只有手机号/验证码/票据（几百字节），
+// 原先无上限累积：8MB 体也照单全收（本机任意进程可打爆内存），慢速滴流还能把 handler 永久挂住。
+const BODY_MAX_BYTES = 16 * 1024
+const BODY_MS = 10_000
 
 // BUG #93：握手 + body 读取共用一个超时预算与 controller——headers 200 后 body stall
 // 原先会让 response.json() 永久挂起，登录页卡死且连接不释放。
@@ -303,6 +307,17 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady, f
       response.writeHead(status, { "content-type": "application/json; charset=utf-8" })
       response.end(JSON.stringify(payload))
     }
+    // BUG #110：拒收超大/超时的请求体——先停读并回真实状态码，再限时销毁连接，
+    // 不能继续累积，也不能让对端慢速滴流把 handler 永久挂住。
+    const rejectBody = (response, request, status, message) => {
+      try { request.pause() } catch {}
+      try {
+        response.writeHead(status, { "content-type": "application/json; charset=utf-8", connection: "close" })
+        response.end(JSON.stringify({ message }))
+      } catch {}
+      const kill = setTimeout(() => { try { request.destroy() } catch {} }, 500)
+      kill.unref?.()
+    }
     server = createServer((request, response) => {
       const url = new URL(request.url, "http://127.0.0.1")
       // BUG #83：来源三重校验对所有 /api/* 生效（含 GET）。只 guard POST 时，DNS rebinding
@@ -352,8 +367,29 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady, f
           return
         }
         let body = ""
-        request.on("data", (chunk) => { body += chunk })
+        let bodyBytes = 0
+        let bodyDone = false
+        const bodyTimer = setTimeout(() => {
+          if (bodyDone) return
+          bodyDone = true
+          rejectBody(response, request, 408, "请求体读取超时")
+        }, BODY_MS)
+        request.on("data", (chunk) => {
+          if (bodyDone) return
+          bodyBytes += chunk.length
+          if (bodyBytes > BODY_MAX_BYTES) {
+            bodyDone = true
+            clearTimeout(bodyTimer)
+            rejectBody(response, request, 413, "请求体过大")
+            return
+          }
+          body += chunk
+        })
+        request.on("error", () => { bodyDone = true; clearTimeout(bodyTimer) })
         request.on("end", async () => {
+          if (bodyDone) return
+          bodyDone = true
+          clearTimeout(bodyTimer)
           let payload = {}
           try { payload = JSON.parse(body || "{}") } catch {}
           try {

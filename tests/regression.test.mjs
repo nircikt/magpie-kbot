@@ -6,6 +6,60 @@ import { evaluateActivity, todayClaimEvidence, claimGiftStatus } from "../src/ac
 import { signatureText, signRequest, uopSignatureText } from "../src/signer.mjs"
 import { KbotPlugin } from "../index.mjs"
 import { jsonCompletion, encodeUsageChunk } from "../src/protocol.mjs"
+import { startLoginPage } from "../src/login-page.mjs"
+
+// BUG-110 共用：起一个不打开浏览器的本地登录页，注入桩传输，取出页面 nonce。
+async function withLoginPage(fn) {
+  let url = ""
+  const stub = async () => new Response(JSON.stringify({ status: 20000 }), { status: 200, headers: { "content-type": "application/json" } })
+  const pending = startLoginPage({ open: false, timeoutMs: 60_000, fetcher: stub, onReady: (u) => { url = u } })
+  pending.catch(() => {})
+  for (let i = 0; i < 150 && !url; i++) await new Promise((r) => setTimeout(r, 20))
+  assert.ok(url, "登录页必须就绪")
+  const html = await (await fetch(url)).text()
+  const nonce = /const PAGE_NONCE = "([^"]+)"/.exec(html)?.[1] || ""
+  assert.ok(nonce, "页面必须带一次性 nonce")
+  try {
+    return await fn(url, nonce)
+  } finally {
+    try {
+      await fetch(url + "api/ticket", { method: "POST", headers: { "content-type": "application/json", "x-page-nonce": nonce }, body: JSON.stringify({ ticket: "test-close" }) })
+    } catch {}
+    await Promise.race([pending, new Promise((r) => setTimeout(r, 2000))])
+  }
+}
+
+test("BUG-110: 登录页 POST 体超上限必须 413 拒收，不能无上限累积", async () => {
+  await withLoginPage(async (url, nonce) => {
+    const r = await fetch(url + "api/ticket", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-page-nonce": nonce },
+      body: JSON.stringify({ ticket: "A".repeat(20 * 1024) }),
+    })
+    assert.equal(r.status, 413, "超过 16KB 上限必须 413")
+    assert.match((await r.json()).message, /过大/)
+  })
+})
+
+test("BUG-110: 合法小票据与错误 nonce 的行为不受体积上限影响", async () => {
+  await withLoginPage(async (url, nonce) => {
+    const ok = await fetch(url + "api/ticket", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-page-nonce": nonce },
+      body: JSON.stringify({ ticket: "ST-normal-123" }),
+    })
+    assert.equal(ok.status, 200)
+    assert.deepEqual(await ok.json(), { ok: true })
+  })
+  await withLoginPage(async (url) => {
+    const bad = await fetch(url + "api/ticket", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-page-nonce": "wrong" },
+      body: JSON.stringify({ ticket: "x" }),
+    })
+    assert.equal(bad.status, 403, "错误 nonce 仍必须 403")
+  })
+})
 
 test("BUG-1: 真实鉴权文案被识别为失效（原版正则只认签名验证失败/need login）", () => {
   assert.equal(isAuthFailure("Bad Parameter: [鉴权失败，缺失utdid]"), true)
