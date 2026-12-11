@@ -53,6 +53,71 @@ test("BUG-111: 只有残缺/没有账号时仍如实报错，不谎报成功", (
   })
 })
 
+// BUG-112 共用：带桩传输的插件 loader，记录真正打上游的请求体。
+async function withStubLoader() {
+  const captured = []
+  const stub = async (url, init) => {
+    if (String(url).includes("/harness/models")) {
+      return new Response(JSON.stringify({ data: { models: [{ model: "m1", name: "M1", show: true }] } }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    captured.push(JSON.parse(init.body))
+    const sse = 'data: {"id":"x","object":"chat.completion.chunk","choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
+      + 'data: {"id":"x","object":"chat.completion.chunk","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n'
+      + 'data: [DONE]\n\n'
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+  }
+  const plugin = await KbotPlugin({}, { fetch: stub })
+  const loader = await plugin.auth.loader(async () => ({ key: JSON.stringify({ utdId: "axT79test0000000000", userId: "123456", nickname: "t" }) }))
+  const call = async (body) => {
+    captured.length = 0
+    const r = await loader.fetch(new Request("https://browser-agent-api.quark.cn/v1/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    }))
+    const text = await r.text()
+    return { status: r.status, calls: captured.length, sent: captured[0]?.messages, error: /"error"/.test(text) ? JSON.parse(text).error?.message : "" }
+  }
+  return { call }
+}
+
+test("BUG-112: 畸形 messages 必须 400 且不打上游，不得抛 TypeError 崩 loader", async () => {
+  const { call } = await withStubLoader()
+  for (const [label, body, re] of [
+    ["缺失", { model: "m1" }, /非空数组/],
+    ["空数组", { model: "m1", messages: [] }, /非空数组/],
+    ["字符串", { model: "m1", messages: "hello" }, /非空数组/],
+    ["数字", { model: "m1", messages: 42 }, /非空数组/],
+    ["null 项", { model: "m1", messages: [null] }, /带 role/],
+    ["无 role 项", { model: "m1", messages: [{ content: "hi" }] }, /带 role/],
+    ["过滤后为空", { model: "m1", messages: [{ role: "user", content: "" }] }, /过滤后为空/],
+  ]) {
+    const r = await call(body)
+    assert.equal(r.status, 400, `${label} 必须 400`)
+    assert.equal(r.calls, 0, `${label} 不得打上游（白花计费请求）`)
+    assert.match(r.error, re, `${label} 错误文案`)
+  }
+})
+
+test("BUG-112: 正常消息、文本数组与 tool 消息不受校验影响", async () => {
+  const { call } = await withStubLoader()
+  const plain = await call({ model: "m1", messages: [{ role: "user", content: "hi" }] })
+  assert.equal(plain.status, 200)
+  assert.equal(plain.calls, 1)
+  assert.deepEqual(plain.sent, [{ role: "user", content: "hi" }])
+
+  const parts = await call({ model: "m1", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] })
+  assert.equal(parts.status, 200)
+  assert.deepEqual(parts.sent, [{ role: "user", content: "hi" }], "文本数组必须拼成字符串")
+
+  const tools = await call({ model: "m1", messages: [
+    { role: "user", content: "hi" },
+    { role: "assistant", content: "", tool_calls: [{ id: "t1", type: "function", function: { name: "f", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "t1", content: "ok" },
+  ] })
+  assert.equal(tools.status, 200)
+  assert.equal(tools.sent.length, 3, "空 content 的 assistant(tool_calls) 与 tool 消息不得被过滤掉")
+  assert.equal(tools.sent[2].tool_call_id, "t1")
+})
+
 // BUG-110 共用：起一个不打开浏览器的本地登录页，注入桩传输，取出页面 nonce。
 async function withLoginPage(fn) {
   let url = ""

@@ -107,6 +107,11 @@ const accountSrc = readSrc("src/account.mjs")
 expect(/if \(values\.kps_wg && values\.sign_wg && values\.vcode\) return values/.test(accountSrc), "账号选择完整凭据优先", "BUG #111 回退：残缺目录遮蔽完整账号")
 expect(/let partial = null/.test(accountSrc) && /return partial/.test(accountSrc), "无完整凭据时退回残缺候选如实报错", "BUG #111 回退：谎报没有账号")
 expect(!/if \(values\.nickname && values\.uId && values\.utdId\) return values/.test(accountSrc), "不再首个部分匹配即返回", "BUG #111 回退")
+// BUG #112：chat 入口必须校验 messages 形状，畸形一律 400 且不打上游（原先 TypeError 崩 loader / 空数组白花计费）。
+expect(/!Array\.isArray\(rawMessages\) \|\| rawMessages\.length === 0/.test(indexSrc), "messages 非空数组校验", "BUG #112 回退：字符串/数字崩 loader")
+expect(/typeof message\.role !== "string" \|\| !message\.role/.test(indexSrc), "messages 每项 role 校验", "BUG #112 回退：null 项读 role 崩")
+expect(/if \(!messages\.length\)/.test(indexSrc), "过滤后为空也 400", "BUG #112 回退：空 messages 打上游")
+expect(!/const rawMessages = body\.messages \?\? \[\]/.test(indexSrc), "不再用 ?? [] 掩盖畸形输入", "BUG #112 回退")
 // BUG #93/#95：meta/错误体读取必须全部纳入 withTimeout（headers 后 body stall 不得挂死）。
 expect((harnessSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 5, "harness 全部 response.text() 有超时兜底（≥5 处）", "BUG #93/#95 回退：body stall 会挂死")
 expect((uopSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 1, "uop response.text() 有超时兜底", "BUG #93 回退")

@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.2.33
+
+第三十四轮 fresh-eyes 自检：发现并修复 1 项 chat 入口输入校验缺口（#112）。
+
+- **#112 畸形 messages 崩 loader / 空 messages 白花计费**：`const rawMessages = body.messages ?? []` 之后直接 `.some/.map`。探针实证：`messages:"hello"` 与 `messages:42` → **TypeError: rawMessages.some is not a function**；`messages:[null]` → **TypeError: Cannot read properties of null (reading 'role')**（宿主看到 500 而不是 400）；缺失/空数组 → **200 且真把 `messages:[]` 打上游**，白花一次计费请求；无 role 的项被原样转发。修复：非空数组校验 + 每项必须是带 role 字符串的对象 + 过滤后为空也 400，三类畸形一律 400 且零上游调用。
+- 修复后探针 10/10：缺失/空数组/字符串/数字 → 400 `messages 必须是非空数组`；null 项/无 role 项 → 400 `每一项必须是带 role 字符串的对象`；全空 content → 400 `过滤后为空`；正常消息、文本 content 数组（拼成字符串）、assistant(tool_calls)+tool 三段消息 → 200 且转发形状不变。
+- 回归测试 99→101（7 类畸形 + 3 类正常不回归），静态守卫 81→85。
+- `node --test` 101/101、`check.mjs` 85/0、FFFD 扫描 0。
+- 观察项（未改）：`pinFirstLine` 在单行 system 提示词下会丢掉原文，但 `package.json` 的 `systemPrompt.firstLine` 为 `""`（契约测试锁定），该路径当前不生效；若将来填入首行需先修此处。
+
 ## 1.2.32
 
 第三十三轮 fresh-eyes 自检：发现并修复 1 项本机导入选号缺口（#111）。

@@ -425,8 +425,17 @@ export async function KbotPlugin(_input, options) {
             const completionId = newCompletionId()
             // BUG #88：content 数组里的非文本部分（图片/音频等）本通道不支持，必须 400 明示，
             // 不能静默丢图后让模型在缺失输入的情况下作答（声明 image=false 只挡宿主，挡不住直连客户端）。
-            const rawMessages = body.messages ?? []
-            if (rawMessages.some((message) => Array.isArray(message?.content) && message.content.some((part) => part?.type !== "text"))) {
+            // BUG #112：messages 必须是「非空数组 + 每项为带 role 字符串的对象」。
+            // 原先 `?? []` 后直接 .some/.map：字符串/数字 → TypeError 崩 loader（宿主见 500 而非 400）；
+            // null 项 → 读 role 崩；缺失/空数组 → 静默把空 messages 打上游，白花一次计费请求。
+            const rawMessages = body.messages
+            if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
+              return errorResponse("messages 必须是非空数组", 400)
+            }
+            if (rawMessages.some((message) => !message || typeof message !== "object" || Array.isArray(message) || typeof message.role !== "string" || !message.role)) {
+              return errorResponse("messages 每一项必须是带 role 字符串的对象", 400)
+            }
+            if (rawMessages.some((message) => Array.isArray(message.content) && message.content.some((part) => part?.type !== "text"))) {
               return errorResponse("本通道仅支持文本输入：检测到非文本 content 部分（图片/音频等），请改用文本描述后重试", 400)
             }
             // tool 消息的 content 允许为空；带 tool_calls 的 assistant 消息同理，不能按 content 过滤掉。
@@ -443,6 +452,10 @@ export async function KbotPlugin(_input, options) {
               if (typeof message.name === "string" && message.name) out.name = message.name
               return out
             }).filter((message) => message.content || message.tool_calls || message.role === "tool"))
+            // BUG #112：过滤后为空同样不得打上游（例如只发一条 content 为空的 user 消息）。
+            if (!messages.length) {
+              return errorResponse("messages 过滤后为空：没有可用的文本内容或工具调用", 400)
+            }
 
             // 透传生成参数与工具声明：上游实测完整支持 tools/tool_choice（回 tool_calls 帧）。
             const extra = {}
