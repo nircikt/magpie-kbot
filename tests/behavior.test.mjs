@@ -217,8 +217,9 @@ test("usage 成功缓存 60s：连续两次读只打一次上游（BUG #61）", 
   }
   try {
     const plugin = await KbotPlugin()
-    await plugin.auth.usage(async () => AUTH)
-    await plugin.auth.usage(async () => AUTH)
+    const auth = freshAuth()
+    await plugin.auth.usage(async () => auth)
+    await plugin.auth.usage(async () => auth)
     assert.equal(calls, 1, "成功额度必须缓存 60s，第二次不应打上游")
   } finally { globalThis.fetch = orig }
 })
@@ -332,6 +333,27 @@ test("未声明 stream 时按 OpenAI 语义走非流式 JSON", async () => {
     assert.equal(body.choices[0].message.tool_calls[0].function.name, "get_weather")
     assert.equal(body.usage.prompt_tokens, 5)
   })
+})
+
+test("BUG-89: 额度缓存进程级共享——双实例并发 usage 只打一次上游", async () => {
+  let calls = 0
+  const countingFetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/1/right/credit/usage")) {
+      calls += 1
+      return new Response(JSON.stringify({ code: 0, data: { member_type: "NORMAL", current_credits: "100", monthly_credits: "200" } }), { status: 200 })
+    }
+    return new Response("{}", { status: 200 })
+  }
+  const auth = { key: JSON.stringify({ ...CREDENTIAL, utdId: `dup-${Math.random().toString(36).slice(2)}` }) }
+  const getAuth = async () => auth
+  const a = await KbotPlugin(undefined, { fetch: countingFetch })
+  const b = await KbotPlugin(undefined, { fetch: countingFetch })
+  await Promise.all([a.auth.usage(getAuth), b.auth.usage(getAuth)])
+  assert.equal(calls, 1, "cross-instance concurrent usage must merge into one upstream read")
+  calls = 0
+  await Promise.all([a.auth.usage(getAuth), b.auth.usage(getAuth)])
+  assert.equal(calls, 0, "within 60s success TTL no instance may re-hit upstream")
 })
 
 test("BUG-87: 未知模型 404 model_not_found，不静默替换成目录第一个模型", async () => {
@@ -471,7 +493,7 @@ test("额度窗口：三窗口原样上报 used/limit/resetsAt，不重算不填
   }
   try {
     const plugin = await KbotPlugin()
-    const result = await plugin.auth.usage(async () => AUTH)
+    const result = await plugin.auth.usage(async () => freshAuth())
     assert.equal(result.windows.length, 3, "5 小时/7 天/月三个窗口都要上报")
     const five = result.windows.find((w) => w.name.includes("5 小时"))
     // 厂商报的 used=102.43 / limit=540 → 18.97%；反算 100-81.03=18.97 恰好一致，这里验证用的是原始 used
@@ -499,7 +521,7 @@ test("额度窗口缺 used 时省略字段，绝不填 0（0=已用尽会被路�
   }
   try {
     const plugin = await KbotPlugin()
-    const result = await plugin.auth.usage(async () => AUTH)
+    const result = await plugin.auth.usage(async () => freshAuth())
     const five = result.windows[0]
     assert.equal(five.used, undefined, "厂商没报 used 必须省略，不能填 0")
     assert.equal(five.resetsAt, 1796928555480)
@@ -925,10 +947,10 @@ test("BUG-82: 跨实例注入 fetch 不串扰——实例A的请求只走A的传
   }
   const pA = await KbotPlugin({}, { fetch: mk("A") })
   const pB = await KbotPlugin({}, { fetch: mk("B") })
-  await pA.auth.usage(async () => AUTH)
+  await pA.auth.usage(async () => freshAuth())
   assert.equal(a, 1, "实例A必须走自己的注入 fetch")
   assert.equal(b, 0, "实例B的传输不能被A借用")
-  await pB.auth.usage(async () => AUTH)
+  await pB.auth.usage(async () => freshAuth())
   assert.equal(b, 1)
 })
 

@@ -246,8 +246,11 @@ export async function KbotPlugin(_input, options) {
   const inflight = sharedModels.inflight
   const MODELS_TTL = 10 * 60_000
   const MODELS_FAIL_TTL = 30_000
-  const usageCache = new Map()
-  const usageInflight = new Map()
+  // BUG #89：额度缓存/并发合并也必须进程级共享（同 #64 模型缓存）——GUI 与网关是两个实例，
+  // 实例级缓存会让两边各打一次额度接口，放大上游限流/429 风险。键含账号身份，跨实例共享安全。
+  const sharedUsage = globalThis[Symbol.for("magpie.kbot.usage")] ??= { cache: new Map(), inflight: new Map() }
+  const usageCache = sharedUsage.cache
+  const usageInflight = sharedUsage.inflight
   const USAGE_TTL = 60_000
   const USAGE_FAIL_TTL = 5_000
   // 卡片按���（契约：usage.actions 声明 + auth.action 执行；magpie.cardActions=true 才显示）。
