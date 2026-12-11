@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { isAuthFailure, isInsufficient, parseErrorPayload, wgOf, listModels, openChatStream, readUsage, readDailyBill, claimMemberGift } from "../src/harness.mjs"
+import { isAuthFailure, isInsufficient, parseErrorPayload, wgOf, listModels, openChatStream, readUsage, readDailyBill, claimMemberGift, consumeChatStream, TOTAL_MS } from "../src/harness.mjs"
 import { evaluateActivity, todayClaimEvidence, claimGiftStatus } from "../src/activity.mjs"
 import { signatureText, signRequest, uopSignatureText } from "../src/signer.mjs"
 import { KbotPlugin } from "../index.mjs"
@@ -271,6 +271,27 @@ test("BUG-105: GET /models 连接层错误有界重试一次；HTTP 错误/超�
   const httpFail = async () => { httpCalls += 1; return new Response("denied", { status: 500 }) }
   await assert.rejects(() => listModels({ ...acct, fetcher: httpFail }))
   assert.equal(httpCalls, 1, "HTTP 错误绝不重试")
+})
+
+test("BUG-109: 慢速滴流续空闲看门狗时，总时长上限必须收口（流式同口径）", async () => {
+  assert.equal(TOTAL_MS, 600_000, "总时长上限常量导出且为 600s")
+  const enc = new TextEncoder()
+  const frame = (s) => `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", choices: [{ delta: { content: s }, finish_reason: null }] })}\n\n`
+  let timer = null
+  const body = new ReadableStream({
+    start(c) { let n = 0; timer = setInterval(() => { try { c.enqueue(enc.encode(frame("t" + (n++)))) } catch {} }, 15) },
+    cancel() { if (timer) clearInterval(timer) },
+  })
+  const resp = new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+  const t0 = Date.now()
+  try {
+    // idleMs 远大于滴流间隔 → 空闲看门狗永不触发；只有 totalMs 能收口。
+    await assert.rejects(
+      () => consumeChatStream(resp, { idleMs: 60_000, totalMs: 180 }),
+      (e) => { assert.equal(e.status, 504); assert.match(e.message, /总时长超时/); return true },
+    )
+    assert.ok(Date.now() - t0 < 3000, "必须在总时长上限附近收口，不能挂死")
+  } finally { if (timer) clearInterval(timer) }
 })
 
 test("BUG-108: 模型级 token 错误必须 403 kept，不能把整账号标 401 expired", () => {

@@ -25,8 +25,9 @@ export function configureFetch(fn) {
 }
 export const httpFetch = (...args) => (injectedFetch ?? globalThis.fetch)(...args)
 const META_MS = 20_000
-// 非流式请求的整体上限：慢速滴流（每帧间隔小于空闲阈值）不会触发看门狗，只能靠总时长兜底。
-const TOTAL_MS = 600_000
+// 请求整体上限：慢速滴流（每帧间隔小于空闲阈值）不会触发看门狗，只能靠总时长兜底。
+// BUG #109：流式与非流式都必须有这个上限（battle-tested L14：idle 被真实帧续期就没有总时长上限）。
+export const TOTAL_MS = 600_000
 
 // 真实上游用这些文案表示登录态失效；命中后宿主应标 signIn:expired 让用户重登。
 // 网络层失败（超时/ECONNREFUSED/代理错）绝不在此列，避免误标（KNOWN_ISSUES 陷阱 #84/#85）。

@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.2.30
+
+第三十一轮 fresh-eyes 自检：发现并修复 1 项流式挂死缺口（#109）。
+
+- **#109 流式缺总时长上限**：`consumeChatStream` 支持 `totalMs`，非流式 `chat()` 已传 600s，但 index.mjs 流式分支调用时漏传 → 只有 60s 空闲看门狗。上游每 <60s 滴一帧真实数据就会一直续期看门狗，流永不收口（battle-tested L14：idle 被真实帧续期就没有总时长上限）。探针实证 harness `totalMs=200 → 504 总时长超时 202ms`，而流式调用 `has-totalMs=false` → 修复后 `true`，与非流式同口径 600s。
+- `TOTAL_MS` 改为导出常量，流式分支显式传入；回归测试 94→95（新增慢速滴流 + 大 idleMs 必须被 totalMs 收口），静态守卫 71→74。
+- `node --test` 95/95、`check.mjs` 74/0、FFFD 扫描 0。
+
 ## 1.2.29
 
 第三十轮 fresh-eyes 自检：发现并修复 1 项账号级误判（#108）。

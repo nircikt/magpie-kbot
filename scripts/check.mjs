@@ -134,6 +134,10 @@ expect(harnessSrc.includes("parseRetryAfter(response.headers.get(\"retry-after\"
 // BUG #108：模型级 token 错误必须 403 kept，不能泛化 token/expired 判 401。
 expect(harnessSrc.includes("MODEL_SCOPE_RE"), "harness 有模型级 token 错误排除正则", "BUG #108 回退：模型级错误打死整账号")
 expect(harnessSrc.includes("error.status = 403") && harnessSrc.includes("error.signIn = \"kept\""), "模型级错误映射 403 kept", "BUG #108 回退")
+// BUG #109：流式与非流式都必须有总时长上限（慢速滴流会一直续空闲看门狗）。
+expect(harnessSrc.includes("export const TOTAL_MS"), "harness 导出总时长上限常量", "BUG #109 回退：流式无法引用上限")
+expect(/consumeChatStream\(upstream[\s\S]{0,420}totalMs: TOTAL_MS/.test(indexSrc), "流式消费传入 totalMs 上限", "BUG #109 回退：滴流永不收口")
+expect(/totalMs: opts\.totalMs \|\| TOTAL_MS/.test(harnessSrc), "非流式 chat 传入 totalMs 上限", "BUG #109 回退")
 
 for (const check of checks) console.log(`${check.ok ? "✓" : "✗"} ${check.label}`)
 console.log(`\n通过 ${checks.filter((c) => c.ok).length} · 失败 ${failures.length}`)
