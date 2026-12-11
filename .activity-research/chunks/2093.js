@@ -1,1 +1,0 @@
-"use strict";(self.webpackChunk_ali_quark_web=self.webpackChunk_ali_quark_web||[]).push([["2093"],{61724:function(e,r,i){i.d(r,{logger:function(){return n}});let n={info:(...e)=>void 0,warn:(...e)=>void 0,error:(...e)=>void 0}}}]);
