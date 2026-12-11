@@ -147,6 +147,10 @@ expect(/const claimInflight = globalThis\[Symbol\.for\("magpie\.kbot\.claim"\)\]
 expect(!/^const claimInflight = new Map\(\)/m.test(activitySrc), "claim 单飞不再是模块级 Map", "BUG #115 回退")
 // BUG #116：请求体非对象（null/字符串/数字/布尔/数组）必须在边界 400，不让 body.model 崩 loader。
 expect(/if \(!body \|\| typeof body !== "object" \|\| Array\.isArray\(body\)\) return errorResponse\("请求体必须是 JSON 对象", 400\)/.test(indexSrc), "loader 请求体形状守卫", "BUG #116 回退：null body 抛 TypeError")
+// BUG #117：登录页请求体按 Buffer 收齐再解码；非对象 payload 归一为 {}，不泄漏裸 TypeError。
+expect(loginSrc.includes("Buffer.concat(chunks).toString(\"utf8\")"), "登录页请求体整体解码", "BUG #117 回退：跨分块 UTF-8 被截断")
+expect(!/body \+= chunk/.test(loginSrc), "登录页不再逐块拼字符串", "BUG #117 回退")
+expect(/if \(!payload \|\| typeof payload !== "object" \|\| Array\.isArray\(payload\)\) payload = \{\}/.test(loginSrc), "登录页 payload 形状守卫", "BUG #117 回退：null payload 泄漏 TypeError")
 // BUG #103：insufficient 不得裸匹配（权限/存储不足会误标余额耗尽）。
 expect(!/insufficient\|/.test(harnessSrc), "INSUFFICIENT_RE 无裸 insufficient 分支", "BUG #103 回退：权限不足被当额度不足")
 // BUG #104：429 额度耗尽必须补网关 failCredit 命中词（否则指数重试放大 30–50s）。

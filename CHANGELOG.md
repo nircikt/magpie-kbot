@@ -1,5 +1,17 @@
 # 更新记录
 
+## 1.2.38
+
+第三十九轮 fresh-eyes 自检：发现并修复登录页请求体读取的 2 项缺口（#117，含一项 #116 同类）。
+
+- **#117a 多字节 UTF-8 跨 TCP 分块被静默截断**：`src/login-page.mjs` 的 POST 体读取用 `body += chunk` 逐块把 Buffer 转字符串。一个 3 字节汉字若被 TCP 切成两块，每块独立解码就得到 U+FFFD。探针实证（真实本地登录页 + 原始 http 请求，在「中」的第一个字节后分两次 write）：票据 `sta中文测试ABC` → **`sta\uFFFD\uFFFD\uFFFD文测试ABC`（3 个替换字符），页面却仍回 `{"ok":true}`**——损坏的 serviceTicket 被当成有效票据交给登录流程，静默失败。
+- **#117b null 请求体把裸 TypeError 当 200 回给客户端**：`JSON.parse("null")` 成功后直接读 `payload.ticket`，抛 `Cannot read properties of null`，被外层 catch 包成 **HTTP 200 `{"message":"Cannot read properties of null (reading 'ticket')"}`**。这是 #116/#70 同类（loader 上一轮已修，登录页漏了）。
+- 修复：① 请求体改收 `chunks` 数组，`end` 时 `Buffer.concat(chunks).toString("utf8")` 一次性解码（等价 `setEncoding` 的 StringDecoder，但保留精确字节计数供 16KB/413 守卫用）；② 解析后加形状守卫 `if (!payload || typeof payload !== "object" || Array.isArray(payload)) payload = {}`。
+- 修复后探针：分块票据 **`match=true replacementChars=0`**、`{"ok":true}`；null 体 → **`{"ok":false}`**（不再泄漏 TypeError）；16KB 上限 413、错误 nonce 403 等既有行为不变（BUG-110 回归仍绿）。
+- 顺带核查：`consumeChatStream` 的 tool_calls 按 index 合并/EOF 冲刷/空闲与总时长看门狗、`readUsage`/`readDailyBill`/`claimMemberGift` 的错误码与 401 映射（usage 的 catch 已用 `status===401` 补 signIn）、`uop.mjs` 票据续期循环均复核无缺口。
+- 回归测试 106→107，静态守卫 97→100。
+- `node --test` 107/107、`check.mjs` 100/0、FFFD 扫描 0。
+
 ## 1.2.37
 
 第三十八轮 fresh-eyes 自检：发现并修复 1 项请求体形状守卫缺口（#116）。

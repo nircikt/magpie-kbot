@@ -9,6 +9,7 @@ import { jsonCompletion, encodeUsageChunk, resolveFinishReason } from "../src/pr
 import { startLoginPage } from "../src/login-page.mjs"
 import { readAccount } from "../src/account.mjs"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
+import http from "node:http"
 import { tmpdir } from "node:os"
 import { join as pathJoin } from "node:path"
 
@@ -296,6 +297,44 @@ test("BUG-110: 合法小票据与错误 nonce 的行为不受体积上限影响"
     })
     assert.equal(bad.status, 403, "错误 nonce 仍必须 403")
   })
+})
+
+// BUG-117：请求体按 Buffer 收齐再解码（多字节 UTF-8 跨 TCP 分块不被截断）；非对象 payload 不泄漏 TypeError。
+test("BUG-117: 登录页跨分块 UTF-8 票据完整，null 体回 ok:false 而非裸 TypeError", async () => {
+  let url = ""
+  const stub = async () => new Response("{}", { status: 200 })
+  const pending = startLoginPage({ open: false, timeoutMs: 20_000, fetcher: stub, onReady: (u) => { url = u } })
+  for (let i = 0; i < 150 && !url; i++) await new Promise((r) => setTimeout(r, 20))
+  assert.ok(url, "登录页必须就绪")
+  const base = url.replace(/\/$/, "")
+  const port = Number(new URL(base).port)
+  const html = await (await fetch(base + "/")).text()
+  const nonce = /const PAGE_NONCE = "([^"]+)"/.exec(html)?.[1] || ""
+  assert.ok(nonce)
+
+  const post = (path, buf, splitAt) => new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path, method: "POST", headers: {
+      "content-type": "application/json", "x-page-nonce": nonce, "content-length": buf.length,
+      host: `127.0.0.1:${port}`, origin: base, referer: base + "/",
+    } }, (res) => { let d = ""; res.on("data", (c) => { d += c }); res.on("end", () => resolve({ status: res.statusCode, body: d })) })
+    req.on("error", reject)
+    if (splitAt == null) req.end(buf)
+    else { req.write(buf.subarray(0, splitAt)); setTimeout(() => { req.write(buf.subarray(splitAt)); req.end() }, 30) }
+  })
+
+  const nullBody = await post("/api/ticket", Buffer.from("null", "utf8"), null)
+  assert.equal(nullBody.status, 200)
+  assert.deepEqual(JSON.parse(nullBody.body), { ok: false }, "null 体不得泄漏 TypeError")
+
+  const expected = "sta中文测试ABC"
+  const buf = Buffer.from(JSON.stringify({ ticket: expected }), "utf8")
+  const splitAt = buf.indexOf(Buffer.from("中", "utf8")) + 1
+  const split = await post("/api/ticket", buf, splitAt)
+  assert.equal(split.status, 200)
+  assert.deepEqual(JSON.parse(split.body), { ok: true })
+  const settled = await pending
+  assert.equal(settled.serviceTicket, expected, "跨分块多字节字符必须完整")
+  assert.equal((settled.serviceTicket.match(/\uFFFD/g) || []).length, 0)
 })
 
 test("BUG-1: 真实鉴权文案被识别为失效（原版正则只认签名验证失败/need login）", () => {

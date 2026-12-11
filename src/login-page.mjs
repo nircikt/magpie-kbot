@@ -366,7 +366,10 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady, f
           reply(response, { message: "来源未授权" }, 403)
           return
         }
-        let body = ""
+        // BUG #117：多字节 UTF-8 字符可能跨 TCP 分块到达，逐块把 Buffer 拼进字符串
+        // 会把半个字符解成 U+FFFD（实测票据 sta中文测试ABC → sta\uFFFD\uFFFD\uFFFD文测试ABC，却仍报 ok:true）。
+        // 收齐 Buffer 再一次性解码：等价 setEncoding 的 StringDecoder，但保留精确字节计数供 413 守卫用。
+        const chunks = []
         let bodyBytes = 0
         let bodyDone = false
         const bodyTimer = setTimeout(() => {
@@ -383,15 +386,19 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady, f
             rejectBody(response, request, 413, "请求体过大")
             return
           }
-          body += chunk
+          chunks.push(chunk)
         })
         request.on("error", () => { bodyDone = true; clearTimeout(bodyTimer) })
         request.on("end", async () => {
           if (bodyDone) return
           bodyDone = true
           clearTimeout(bodyTimer)
+          const body = Buffer.concat(chunks).toString("utf8")
           let payload = {}
           try { payload = JSON.parse(body || "{}") } catch {}
+          // BUG #117 同类（#116/#70）：JSON null/字符串/数字/数组都能解析成功，
+          // 随后 payload.ticket / payload.phone 会崩，把裸 TypeError 当 200 回给客户端。
+          if (!payload || typeof payload !== "object" || Array.isArray(payload)) payload = {}
           try {
             if (url.pathname === "/api/sms/send") {
               const phone = String(payload.phone || "")
