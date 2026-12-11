@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.2.23
+
+第二十四轮全面自检：1 项确认缺陷（README 与代码行为矛盾，#77 修复后文档未同步），探针实证后修正；config/auth 装配段、manifest、wgOf 复审无新功能缺陷。
+
+- **README 谎报 checkin 语义（BUG #99）**：文档第 14/37 行仍写"无签到接口就报 `captcha`、`until` 为签到日切"——正是 #77 修掉的误导行为。探针实证当前代码：无流水实证时 `outcome=inactive`、**不带 until**、message 说明积分按月自动发放。已改写为 done/inactive 真实语义，并补上会员赠送领取（claim-gift 卡片按钮）、body 读取有界超时（#93/#95）、finish_reason 保真（#97）、传输随实例（#98）等缺失条目；测试命令改为显式三文件（`tests/*.test.mjs` 在 PowerShell 不展开）、测试描述不再误称"均为纯函数"。
+- 复审确认无缺陷：config 钩子 `??=` 不覆盖用户配置、api 导入 authorize 秒回（网络等待在 callback/usage）、refresh 归一 key 清 access、wgOf 凭据三元组优先原样使用、manifest cardActions/subscription/systemPrompt.firstLine 诚实留空。
+- 测试 86/86，check 51/0。
+
 ## 1.2.22
 
 第二十三轮全面自检：1 项确认 bug（登录页传输仍是模块级，#82 同类残留），先复现后修复；流式分支中段与 UOP 通道复审无新缺陷。
