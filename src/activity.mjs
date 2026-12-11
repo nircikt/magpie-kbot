@@ -87,13 +87,15 @@ export function todayClaimEvidence(data, now = Date.now()) {
       }
       if (!stamp.startsWith(day)) continue
       const title = String(row.title ?? row.event ?? row.eventName ?? row.name ?? row.reason ?? "")
-      const delta = num(row.pointDelta ?? row.points ?? row.amount ?? row.total_amount ?? row.value)
+      // BUG #85：布尔 true 只证明「有这笔入账」，不证明点数（Number(true)===1 陷阱，同 #79）。
+      const rawDelta = row.pointDelta ?? row.points ?? row.amount ?? row.total_amount ?? row.value
+      const delta = rawDelta === true ? 0 : num(rawDelta)
       // BUG #80：月度发放/购买/充值入账不是签到实证——entryType=GRANT 单独不够，
       // 必须标题命中签到/每日/赠送语义且排除非签到来源，否则把月赠 2000 当「今日已签到」。
       const excluded = /月度|每月|月赠|monthly|购买|充值|付费|purchase|paid|退款|refund/i.test(title)
       const daily = /签到|每日|登录|赠送|领取|sign.?in|daily|check.?in/i.test(title)
       const isGrant = daily && !excluded
-      if (isGrant && delta > 0) { total += delta; hits += 1 }
+      if (isGrant && (delta > 0 || rawDelta === true)) { total += delta; hits += 1 }
     }
     if (hits > 0) return { source: "ledger", credit: total }
   }
@@ -128,11 +130,15 @@ export function evaluateActivity(data, now = Date.now(), bill = null) {
     })
   }
   // 每日赠送由服务端自动发放（官网实证无领取端点）：todayGifted>0 即当日已发放的实证。
-  const gifted = num(bill?.todayGifted ?? bill?.today_gifted ?? 0)
-  if (gifted > 0) {
+  // BUG #85：布尔 true 只证明「今日有发放」，不证明点数——credit=0 + 未报点数文案，绝不编造 1。
+  const giftedRaw = bill?.todayGifted ?? bill?.today_gifted ?? 0
+  const gifted = giftedRaw === true ? 0 : num(giftedRaw)
+  if (giftedRaw === true || gifted > 0) {
     return verdict("done", {
       credit: gifted,
-      message: `今日已自动发放 ${gifted} 积分（服务端 /1/right/bill todayGifted 实证）`,
+      message: gifted > 0
+        ? `今日已自动发放 ${gifted} 积分（服务端 /1/right/bill todayGifted 实证）`
+        : "今日已自动发放（服务端 /1/right/bill todayGifted 实证，服务端未报点数）",
       evidence: { source: "field:bill.todayGifted", credit: gifted },
       until: nextBeijingMidnight(now),
     })

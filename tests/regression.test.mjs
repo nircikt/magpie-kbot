@@ -72,6 +72,19 @@ test("BUG-4: 昨天的入账不算今天", () => {
   assert.equal(evaluateActivity(data, now).outcome, "inactive")
 })
 
+test("BUG-85: 布尔陷阱残留清零——bill.todayGifted:true 与流水 pointDelta:true 不编造点数", () => {
+  const now = Date.parse("2026-12-11T12:00:00+08:00")
+  const b = evaluateActivity({}, now, { todayGifted: true })
+  assert.equal(b.outcome, "done")
+  assert.equal(b.credit, 0)
+  assert.match(b.message, /未报点数/)
+  const l = todayClaimEvidence({ transactions: [{ occurredTime: "2026-12-11T08:00:00+08:00", title: "每日登录赠送", pointDelta: true }] }, now)
+  assert.equal(l.credit, 0)
+  assert.equal(evaluateActivity({ transactions: [{ occurredTime: "2026-12-11T08:00:00+08:00", title: "每日登录赠送", pointDelta: true }] }, now).credit, 0)
+  // 数值/数字串仍带真实点数
+  assert.equal(evaluateActivity({}, now, { today_gifted: "30" }).credit, 30)
+})
+
 test("BUG-79: 布尔已领字段不编造点数——credit=0 且文案说明未报点数", () => {
   const r = evaluateActivity({ today_claimed: true })
   assert.equal(r.outcome, "done")
