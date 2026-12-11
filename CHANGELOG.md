@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.2.6
+
+官网 220 个 chunk 全量查证后的活动能力落地（BUG #78）：
+
+- **每日赠送实证接入**：新增 `POST /1/right/bill`（与 chat 同签名链，官网 4848.js 实证）读取服务端当日实发 `todayGifted`。checkin 证据链升级为：额度流水/显式今日字段 → bill todayGifted → 都无才报 inactive。今日有自动发放即报 done 带真实积分，不再漏判。
+- **会员赠送领取按钮**：新增卡片按钮「领取会员赠送」（usage.actions 声明 + auth.action 执行，magpie.cardActions=true）。走官网实证的 `POST /api/v1/activity/ai-member/gift/claim` PC wg 加密通道；只映射服务端状态：CLAIMED 带真实天数、ALREADY_CLAIMED 已领过、NOT_STARTED 未开始、NOT_ELIGIBLE/NOT_MEMBER/NOT_PURCHASED_BEFORE_LAUNCH 不符合条件；未知状态如实上报，不编造天数。
+- 活体实测：checkin → inactive（体验版当日无赠送，如实）；claim-gift → 服务端 `NOT_ELIGIBLE · NOT_MEMBER`（非会员不符合条件），鉴权与信封解析全链路通过。
+- 过验证调研结论存档：本渠道无人机验证拦截；若上游将来加阿里云验证码 2.0，候选方案与排序见 KNOWN_ISSUES #78 附调研（本地持久 CDP 扫掠为唯一已验证路线）。
+- 测试 61→66，check 717/0。
+
 ## 1.2.5
 
 - **签到状态误报「需要验证码」（BUG #77）**：本渠道没有每日签到活动/领取端点，旧实现把「查不到今日入账」报成 `captcha`，宿主固定显示「需要验证码：请在它自己的 App 里签到」并挂一个点不动的「自动签到」按钮——既误导又像功能坏了。契约里 `captcha` 专指厂商要求人机验证。现改报 `inactive`（宿主显示「当前没有签到活动 · magpie 稍后再试」），文案说明积分按月自动发放与下次发放时间；不带 until，宿主当天稍后重试，流水一旦出现了今日入账立即升级 `done`。只认流水实证的原则不变。

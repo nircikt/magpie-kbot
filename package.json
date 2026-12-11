@@ -1,6 +1,6 @@
 {
   "name": "magpie-kbot",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "description": "Magpie provider for Quark Kbot: QR/phone sign-in, pure-HTTP signed chat, live model catalog, credit usage and points-activity status.",
   "type": "module",
   "main": "./index.mjs",
@@ -29,6 +29,7 @@
     "name": "夸克 Kbot",
     "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAABYlAAAWJQFJUiTwAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAOdEVYdFNvZnR3YXJlAEZpZ21hnrGWYwAAAmxJREFUeAHNV91R20AQ/u5QXkIeXIKpIE4FOJNkJm+BCkIHuANwB6aChA7MW2ZgBlFBnAriDtAD8MLPsZ9OxrJl3Z4wYvhmzpatvd29vf01iMWO6+AaO3jANix6cOjKv53ibQaDqXxPZF1gE2OMTRbD1qgU311XhO7L2isJjOH8GxsY4o+ZhsnqwBNf4UCeBlgHFiO8F0VqLLJaAZ76HueFmdcHr2cDn1dZw1aIv7neiwonyIs8ybuiWxkvffKqtIol5gp4L//bmvCyEpv4NPOJ+RXQ4doWTlDGTe7chT4ETX+H/5EsUlknQj9GWpjS3y1X/CESbPEqTMHgl2zcU7bQZEOcmVGQ6qsb5IpoOcPgCKdmYNCXu09wCU24Eec5NRPEgBZx4sxhJTJ8wJbFO0mvOobRwglPO1So8tROJ9wOktFrNbOvgt+TBmmkrlgxVQ9haCcJ4ST4VooaLdBFGPGmX0YikRKCRIwRr3VBojOjV8wQFP4WbYL5RUECH9/14dIXJmm4pi+AIWjkWp3wvMNPhTqjAlMg4IhJHqZ6FJQLmUMcJMKsfPxTyH4gBs+rohP6QKoQ9Yv0Wg+f+bpojguL2zxUtAbyYFUz8QTXoFcsQ5pXKw6WCYNjhbST5/Z6S2jJrAo2rdITNC/Hvv1mdpzkOd83r+eNlVgox8QXNxLm+3gNFKWYj/NEdI/D4nRtC2dLdjj7OVeAvsCGsU0lZk1paUZYTMW+W91tRQnPc3d5NniDgwlBwltpnZ04y/rCj/I2vGZGjBtO6aBOLSxlsIc8llOPnj+cLmM2njM1O3wElsZzFjUnucE2G88fAZey3f8m4y13AAAAAElFTkSuQmCC",
     "maxConcurrency": 16,
+    "cardActions": true,
     "providers": {
       "kbot": {
         "id": "kbot",

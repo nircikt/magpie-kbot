@@ -72,6 +72,58 @@ test("BUG-4: 昨天的入账不算今天", () => {
   assert.equal(evaluateActivity(data, now).outcome, "inactive")
 })
 
+test("BUG-78: /1/right/bill todayGifted>0 是当日已发放实证 → done 带真实积分", () => {
+  const now = Date.parse("2026-12-11T12:00:00+08:00")
+  const r = evaluateActivity({ current_credits: "1806" }, now, { todayGifted: 30, todayConsumed: 5 })
+  assert.equal(r.outcome, "done")
+  assert.equal(r.credit, 30)
+  assert.equal(r.evidence.source, "field:bill.todayGifted")
+  assert.equal(r.until % 86_400_000, 16 * 3600_000)
+  // bill 缺失/为 0 不产生实证
+  assert.equal(evaluateActivity({ current_credits: "1806" }, now, null).outcome, "inactive")
+  assert.equal(evaluateActivity({ current_credits: "1806" }, now, { todayGifted: 0 }).outcome, "inactive")
+})
+
+test("BUG-78: 会员赠送领取只映射服务端状态，不编造天数", async () => {
+  const { claimMemberGift } = await import("../src/harness.mjs")
+  const { wsgEncrypt } = await import("../src/wsg.mjs")
+  const original = globalThis.fetch
+  const respond = (data) => {
+    globalThis.fetch = async () => new Response(wsgEncrypt(JSON.stringify({ code: 2000000, data })), { status: 200 })
+  }
+  try {
+    respond({ status: "CLAIMED", days: 7 })
+    assert.deepEqual(await claimMemberGift({ utdId: "u", userId: "1", serviceTicket: "t" }), { status: "CLAIMED", days: 7, reason: "" })
+    respond({ status: "ALREADY_CLAIMED" })
+    assert.equal((await claimMemberGift({ utdId: "u", userId: "1", serviceTicket: "t" })).days, 0)
+    respond({ status: "NOT_MEMBER", reason: "NOT_PURCHASED_BEFORE_LAUNCH" })
+    const r = await claimMemberGift({ utdId: "u", userId: "1", serviceTicket: "t" })
+    assert.equal(r.status, "NOT_MEMBER")
+    assert.equal(r.days, 0)
+    // 活体实测形态：status=NOT_ELIGIBLE + reason=NOT_MEMBER（体验版非会员）
+    respond({ status: "NOT_ELIGIBLE", reason: "NOT_MEMBER" })
+    const e = await claimMemberGift({ utdId: "u", userId: "1", serviceTicket: "t" })
+    assert.equal(e.status, "NOT_ELIGIBLE")
+    assert.equal(e.reason, "NOT_MEMBER")
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("BUG-78: claimGiftStatus 把 NOT_ELIGIBLE 映射为不符合条件文案（活体形态）", async () => {
+  const { claimGiftStatus } = await import("../src/activity.mjs")
+  const { wsgEncrypt } = await import("../src/wsg.mjs")
+  const original = globalThis.fetch
+  globalThis.fetch = async () => new Response(wsgEncrypt(JSON.stringify({ code: 2000000, data: { status: "NOT_ELIGIBLE", reason: "NOT_MEMBER" } })), { status: 200 })
+  try {
+    const r = await claimGiftStatus(async () => ({ key: JSON.stringify({ utdId: "u", userId: "1", serviceTicket: "t" }) }))
+    assert.match(r.message, /不符合领取条件/)
+    assert.match(r.message, /NOT_MEMBER/)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
 test("签名文本拼接顺序稳定（x-ai-sign 链路有向量回归）", () => {
   const text = signatureText({ method: "POST", path: "/harness/chat/completions", ut: "u1", bizId: "ai_browser", reqId: "r1", bodyText: "{}" })
   assert.equal(text, "POST:/harness/chat/completions:u1:ai_browser:r1:{}")

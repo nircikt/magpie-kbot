@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { readAccount } from "./src/account.mjs"
 import { chat, configureFetch, consumeChatStream, isAuthFailure, listModels, openChatStream, readUsage } from "./src/harness.mjs"
-import { checkinStatus } from "./src/activity.mjs"
+import { checkinStatus, claimGiftStatus } from "./src/activity.mjs"
 import { encodeChunk, encodeDone, encodeUsageChunk, errorResponse, jsonCompletion, newCompletionId, sseHeaders } from "./src/protocol.mjs"
 import { basicInfoByTicket, newUtdId } from "./src/uop.mjs"
 import { wsgEncrypt } from "./src/wsg.mjs"
@@ -247,6 +247,12 @@ export async function KbotPlugin(_input, options) {
   const usageInflight = new Map()
   const USAGE_TTL = 60_000
   const USAGE_FAIL_TTL = 5_000
+  // 卡片按���（契约：usage.actions 声明 + auth.action 执行；magpie.cardActions=true 才显示）。
+  const CARD_ACTIONS = [{
+    id: "claim-gift",
+    label: "领取会员赠送",
+    confirm: "领取 AI 会员活动赠送（一次性活动，已领过服务端会提示）",
+  }]
   const modelsFor = async (account, force = false) => {
     // 缓存键必须含账号身份：本机导入的不同账号共享同一设备 utdId，只按 utdId 缓存会串号（BUG #65）。
     const cacheKey = `${account.utdId || ""}#${account.userId || ""}`
@@ -553,7 +559,7 @@ export async function KbotPlugin(_input, options) {
         const task = (async () => {
           try {
             const data = await readUsage(credential, { signal })
-            const value = { windows: quotaWindows(data), plan: planFromUsage(data) }
+            const value = { windows: quotaWindows(data), plan: planFromUsage(data), actions: CARD_ACTIONS }
             usageCache.set(cacheKey, { at: Date.now(), value, ttl: USAGE_TTL })
             return value
           } catch (error) {
@@ -568,6 +574,7 @@ export async function KbotPlugin(_input, options) {
               windows: hit?.value?.windows ?? [],
               ...(hit?.value?.plan ? { plan: hit.value.plan } : {}),
               signIn: expired ? "expired" : "kept",
+              actions: CARD_ACTIONS,
             }
             usageCache.set(cacheKey, { at: Date.now(), value, ttl: USAGE_FAIL_TTL })
             return value
@@ -579,10 +586,16 @@ export async function KbotPlugin(_input, options) {
         return task
       },
 
-      // 积分活动（签到）：只报服务端实证，查不到就引导手动领取，不虚报。
+      // 积分活动（签到）：只报服务端实证，查不到就如实报无活动，不虚报。
       // 返回契约形状 {outcome,...}（§P1.2 ⑥），字段名写错会被宿主统一改写成 failed。
       async checkin(getAuth) {
         return checkinStatus(getAuth)
+      },
+
+      // 卡片按钮（usage.actions 声明）：领取 AI 会员赠送。一次性活动，服务端幂等。
+      async action(getAuth, _provider, { id, signal } = {}) {
+        if (id === "claim-gift") return claimGiftStatus(getAuth, { signal })
+        return { message: `未知操作：${id}` }
       },
     },
 

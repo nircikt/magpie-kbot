@@ -1,4 +1,4 @@
-import { readCreditActivity } from "./harness.mjs"
+import { readCreditActivity, readDailyBill, claimMemberGift } from "./harness.mjs"
 
 /**
  * 积分活动（签到 / 每日领取）
@@ -107,8 +107,8 @@ function verdict(outcome, { credit = 0, message = "", until, evidence } = {}) {
   return out
 }
 
-/** 纯函数：把额度响应判定为活动状态。 */
-export function evaluateActivity(data, now = Date.now()) {
+/** 纯函数：把额度响应判定为活动状态。bill 为 /1/right/bill 的当日赠送实证（可缺省）。 */
+export function evaluateActivity(data, now = Date.now(), bill = null) {
   const evidence = todayClaimEvidence(data, now)
   const credit = num(data?.current_credits ?? data?.availablePoints ?? 0)
   const nextGrantAt = num(data?.next_grant_at ?? data?.nextGrantAt ?? 0)
@@ -117,6 +117,16 @@ export function evaluateActivity(data, now = Date.now()) {
       credit: evidence.credit,
       message: `今日已领取 ${evidence.credit} 积分（服务端流水实证：${evidence.source}）`,
       evidence,
+      until: nextBeijingMidnight(now),
+    })
+  }
+  // 每日赠送由服务端自动发放（官网实证无领取端点）：todayGifted>0 即当日已发放的实证。
+  const gifted = num(bill?.todayGifted ?? bill?.today_gifted ?? 0)
+  if (gifted > 0) {
+    return verdict("done", {
+      credit: gifted,
+      message: `今日已自动发放 ${gifted} 积分（服务端 /1/right/bill todayGifted 实证）`,
+      evidence: { source: "field:bill.todayGifted", credit: gifted },
       until: nextBeijingMidnight(now),
     })
   }
@@ -143,8 +153,36 @@ export async function checkinStatus(getAuth) {
   if (!credential?.utdId) return verdict("inactive", { message: "凭据缺少设备标识" })
   try {
     const data = await readCreditActivity(credential)
-    return evaluateActivity(data)
+    // 当日赠送实证 best-effort：bill 读失败不否定 usage 流水证据，也不把整单报 failed。
+    let bill = null
+    try { bill = await readDailyBill(credential) } catch { bill = null }
+    return evaluateActivity(data, Date.now(), bill)
   } catch (error) {
     return verdict("failed", { message: `活动状态暂不可用：${String(error?.message || error)}` })
+  }
+}
+
+/** 供 auth.action({id:"claim-gift"}) 调用：领取 AI 会员赠送（一次性活动，幂等）。 */
+export async function claimGiftStatus(getAuth, { signal } = {}) {
+  let auth
+  try { auth = await getAuth() } catch { return { message: "未登录，请先在插件页登录" } }
+  const authKey = auth?.key || auth?.access || ""
+  if (!authKey) return { message: "未登录，请先在插件页登录" }
+  let credential
+  try { credential = JSON.parse(String(authKey)) } catch { return { message: "凭据格式异常，请重新登录" } }
+  if (!credential?.utdId) return { message: "凭据缺少设备标识，请重新登录" }
+  try {
+    const r = await claimMemberGift(credential, { signal })
+    if (r.status === "CLAIMED") {
+      return { message: r.days > 0 ? `已领取 AI 会员赠送 ${r.days} 天` : "领取成功（服务端未报天数）" }
+    }
+    if (r.status === "ALREADY_CLAIMED") return { message: "该赠送已领取过（服务端：ALREADY_CLAIMED）" }
+    if (r.status === "NOT_STARTED") return { message: "活动尚未开始（服务端：NOT_STARTED）" }
+    if (r.status === "NOT_ELIGIBLE" || r.status === "NOT_MEMBER" || r.status === "NOT_PURCHASED_BEFORE_LAUNCH") {
+      return { message: `不符合领取条件（服务端：${r.status}${r.reason ? " · " + r.reason : ""}）` }
+    }
+    return { message: `服务端返回未知状态：${r.status || "(空)"}${r.reason ? " · " + r.reason : ""}` }
+  } catch (error) {
+    return { message: `领取失败：${String(error?.message || error)}` }
   }
 }

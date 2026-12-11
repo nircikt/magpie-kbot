@@ -442,3 +442,93 @@ export async function readUsage(account, { signal } = {}) {
   }
   return json.data ?? {}
 }
+
+/**
+ * 每日赠送实证：POST /1/right/bill（与 chat 同签名链，官网 4848.js 实证）。
+ * 响应 data.data.todayGifted 是服务端当日实际赠送积分——只读实证，不是领取动作。
+ */
+export async function readDailyBill(account, { signal } = {}) {
+  const requestId = randomUUID()
+  const bodyText = JSON.stringify({ need_daily: true, utdid: account.utdId })
+  const request = signRequest({ method: "POST", path: "/1/right/bill", ut: account.utdId, bizId: BIZ_ID, reqId: requestId, bodyText })
+  const billController = new AbortController()
+  const response = await withTimeout(
+    httpFetch(`${HARNESS_ORIGIN}/1/right/bill?${accountQuery(account, requestId)}`, {
+      method: "POST",
+      headers: signedHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "application/json" }),
+      body: bodyText,
+      signal: mergeSignal(signal, billController),
+    }),
+    META_MS,
+    `每日赠送读取超时（${META_MS}ms）`,
+    504,
+    billController,
+  )
+  const text = await response.text()
+  if (!response.ok) {
+    throw Object.assign(new Error(`每日赠送读取失败 HTTP ${response.status}：${text.slice(0, 120)}`), { status: response.status })
+  }
+  let json
+  try { json = JSON.parse(text) } catch { throw new Error("每日赠送响应无法解析") }
+  if (json.success === false || json.errorCode) {
+    throw parseErrorPayload(text) || new Error(json.errorMsg || json.message || "每日赠送读取失败")
+  }
+  return json.data?.data ?? json.data ?? {}
+}
+
+/**
+ * AI 会员赠送领取（官网 4968/9611.js 实证的一次性活动，幂等 ALREADY_CLAIMED）。
+ * PC 通道：query 带 wg 三元组，body WSG 加密 + text/plain + x-u-content-encoding: wg。
+ * 成功码 2000000；data.status ∈ CLAIMED / ALREADY_CLAIMED / NOT_STARTED / NOT_MEMBER / NOT_PURCHASED_BEFORE_LAUNCH。
+ * 只返回服务端事实（status/days/reason），不编造天数。
+ */
+export async function claimMemberGift(account, { signal } = {}) {
+  const wg = wgOf(account)
+  const query = new URLSearchParams({
+    uc_param_str: "frpfvepcntnwprutsscp",
+    pr: "ucpro",
+    fr: "pc",
+    kps_wg: wg.kpsWg,
+    sign_wg: wg.signWg,
+    vcode: wg.vcode,
+  })
+  const bodyText = JSON.stringify({ req_id: randomUUID(), client: {}, data: {} })
+  const claimController = new AbortController()
+  const response = await withTimeout(
+    httpFetch(`${MEMBER_ORIGIN}/api/v1/activity/ai-member/gift/claim?${query}`, {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        "x-u-content-encoding": "wg",
+        origin: WEBSITE,
+        referer: `${WEBSITE}/`,
+        "user-agent": "Mozilla/5.0 QuarkPC/7.6.0.1089",
+      },
+      body: wsgEncrypt(bodyText),
+      signal: mergeSignal(signal, claimController),
+    }),
+    META_MS,
+    `领取请求超时（${META_MS}ms）`,
+    504,
+    claimController,
+  )
+  const text = await response.text()
+  if (!response.ok) {
+    throw Object.assign(new Error(`领取请求失败 HTTP ${response.status}：${text.slice(0, 120)}`), { status: response.status })
+  }
+  let plain = text
+  try { plain = wsgDecrypt(text) } catch {}
+  let json
+  try { json = JSON.parse(plain) } catch { throw new Error("领取响应无法解析") }
+  const code = Number(json.code)
+  if (Number.isFinite(code) && code !== 0 && code !== 200 && code !== 2000000) {
+    throw new Error(json.msg || json.message || `领取失败 ${json.code}`)
+  }
+  const data = json.data ?? {}
+  const days = Number(data.days)
+  return {
+    status: String(data.status ?? ""),
+    days: Number.isSafeInteger(days) && days > 0 ? days : 0,
+    reason: String(data.reason ?? ""),
+  }
+}

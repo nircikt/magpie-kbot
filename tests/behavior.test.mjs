@@ -62,6 +62,12 @@ function withFakeUpstream(fn) {
         },
       }), { status: 200 })
     }
+    if (url.includes("/1/right/bill")) {
+      return new Response(JSON.stringify({ data: { data: { todayGifted: 0, todayConsumed: 0, balance: 100 } } }), { status: 200 })
+    }
+    if (url.includes("/activity/ai-member/gift/claim")) {
+      return new Response(wsgEncrypt(JSON.stringify({ code: 2000000, data: { status: "CLAIMED", days: 7 } })), { status: 200 })
+    }
     return new Response("{}", { status: 404 })
   }
   return Promise.resolve(fn()).finally(() => { globalThis.fetch = original })
@@ -806,5 +812,36 @@ test("短信发送有服务端 60s 冷却，绕过页面倒计时也刷不动（
     await fx.pending
   } finally {
     fx.restore()
+  }
+})
+
+test("BUG-78: 卡片按钮 claim-gift 走 auth.action，usage 声明 actions", async () => {
+  await withFakeUpstream(async () => {
+    const plugin = await KbotPlugin()
+    const usage = await plugin.auth.usage(async () => AUTH)
+    assert.ok(Array.isArray(usage.actions), "usage 必须声明 actions 按钮")
+    assert.equal(usage.actions[0].id, "claim-gift")
+    const r = await plugin.auth.action(async () => AUTH, null, { id: "claim-gift" })
+    assert.match(r.message, /7 天/, "领取成功文案带服务端真实天数")
+    const unknown = await plugin.auth.action(async () => AUTH, null, { id: "nope" })
+    assert.match(unknown.message, /未知操作/)
+  })
+})
+
+test("BUG-78: checkin 组合 bill 实证——usage 无流水但 todayGifted>0 → done", async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/1/right/credit/usage")) return new Response(JSON.stringify({ code: 0, data: { current_credits: "100" } }), { status: 200 })
+    if (url.includes("/1/right/bill")) return new Response(JSON.stringify({ data: { data: { todayGifted: 30 } } }), { status: 200 })
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const r = await plugin.auth.checkin(async () => AUTH)
+    assert.equal(r.outcome, "done")
+    assert.equal(r.credit, 30)
+  } finally {
+    globalThis.fetch = original
   }
 })
