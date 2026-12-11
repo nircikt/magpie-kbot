@@ -39,8 +39,15 @@ const AUTH_FAILURE_RE = /签名验证失败|鉴权失败|缺失\s*utdid|need\s*l
 // 必须搭配额度语义词（credit/quota/balance/token/funds/budget/limit），中文三词保持宽匹配。
 const INSUFFICIENT_RE = /余额不足|积分不足|额度不足|次数不足|insufficient.{0,24}(credit|quota|balance|token|fund|budget|limit|points)|exceeded.{0,20}(quota|credit)|quota.{0,10}exceeded|credit.{0,10}exceeded|out of (credit|quota|balance)|not enough (credit|token|quota|balance|point)/i
 
+// BUG #108（契约 §6 铁律 7）：「model access token invalid / model token expired」是模型级无权，
+// 必须 403/404 只搁置该模型；裸 token.{expired|invalid} 会把整账号标 expired，触发全账号 failover。
+// 排除只在「token 前 ≤24 字出现模型/套餐限定词」时生效，真实「user token invalid / token expired」仍标 401。
+const MODEL_SCOPE_RE = /(model|premium|subscription|paid|entitlement|plan|tier|quota).{0,24}token|token.{0,16}(for this model|model not)/i
+
 export function isAuthFailure(text) {
-  return AUTH_FAILURE_RE.test(String(text ?? ""))
+  const value = String(text ?? "")
+  if (MODEL_SCOPE_RE.test(value)) return false
+  return AUTH_FAILURE_RE.test(value)
 }
 
 export function isInsufficient(text) {
@@ -171,7 +178,12 @@ export function parseErrorPayload(text) {
     else if (json.message) message = json.message
     if (!message) return null
     const error = new Error(isAuthFailure(message) ? `${message}；请在插件里重新登录` : message)
-    if (isAuthFailure(`${json.errorCode || ""} ${message}`)) {
+    if (MODEL_SCOPE_RE.test(message)) {
+      // BUG #108：模型级无权/套餐不足只搁置该模型，宿主用 403 不触发账号 failover（契约 §6）。
+      // 判断只对 message 做，不让 errorCode 拼接串味；真鉴权（user token invalid）走 401。
+      error.status = 403
+      error.signIn = "kept"
+    } else if (isAuthFailure(`${json.errorCode || ""} ${message}`)) {
       error.status = 401
       error.signIn = "expired"
     }

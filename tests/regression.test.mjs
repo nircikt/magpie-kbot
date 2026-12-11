@@ -273,6 +273,22 @@ test("BUG-105: GET /models 连接层错误有界重试一次；HTTP 错误/超�
   assert.equal(httpCalls, 1, "HTTP 错误绝不重试")
 })
 
+test("BUG-108: 模型级 token 错误必须 403 kept，不能把整账号标 401 expired", () => {
+  const modelLevel = ["model access token invalid for this model", "premium token required for this model", "model token expired", "plan token invalid"]
+  for (const msg of modelLevel) {
+    assert.equal(isAuthFailure(msg), false, `模型级错误不判鉴权失效：${msg}`)
+    const e = parseErrorPayload(JSON.stringify({ errorCode: 400, errorMsg: msg }))
+    assert.equal(e.status, 403, `模型级错误用 403：${msg}`)
+    assert.equal(e.signIn, "kept", `保留账号：${msg}`)
+  }
+  for (const msg of ["token expired, please sign in again", "user token invalid, re-login required", "登录态已失效"]) {
+    assert.equal(isAuthFailure(msg), true, `真鉴权失效必须识别：${msg}`)
+    const e = parseErrorPayload(JSON.stringify({ errorCode: 401, errorMsg: msg }))
+    assert.equal(e.status, 401, `401：${msg}`)
+    assert.equal(e.signIn, "expired", `标过期：${msg}`)
+  }
+})
+
 test("BUG-107: 429 Retry-After 数字透传封顶、HTTP-date 换算、非法回退默认", async () => {
   const base = { nickname: "t", userId: "1", kpsWg: "k", signWg: "s", vcode: "v" }
   const cases = [

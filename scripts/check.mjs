@@ -131,6 +131,9 @@ expect(indexSrc.includes("Number.isFinite(balance) ? { balance }"), "usage 上�
 // BUG #107：O9 Retry-After 数字封顶 / HTTP-date 换算 / 非法回退默认。
 expect(harnessSrc.includes("function parseRetryAfter(") && harnessSrc.includes("RETRY_AFTER_CAP"), "harness 有 O9 合规 Retry-After 解析", "BUG #107 回退：HTTP-date 变 5 秒或超大值挂死")
 expect(harnessSrc.includes("parseRetryAfter(response.headers.get(\"retry-after\"))"), "429 使用合规解析器", "BUG #107 回退")
+// BUG #108：模型级 token 错误必须 403 kept，不能泛化 token/expired 判 401。
+expect(harnessSrc.includes("MODEL_SCOPE_RE"), "harness 有模型级 token 错误排除正则", "BUG #108 回退：模型级错误打死整账号")
+expect(harnessSrc.includes("error.status = 403") && harnessSrc.includes("error.signIn = \"kept\""), "模型级错误映射 403 kept", "BUG #108 回退")
 
 for (const check of checks) console.log(`${check.ok ? "✓" : "✗"} ${check.label}`)
 console.log(`\n通过 ${checks.filter((c) => c.ok).length} · 失败 ${failures.length}`)

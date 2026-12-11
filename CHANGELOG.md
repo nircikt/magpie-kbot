@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.2.29
+
+第三十轮 fresh-eyes 自检：发现并修复 1 项账号级误判（#108）。
+
+- **#108 模型级 token 错误误判 401 expired**：`AUTH_FAILURE_RE` 的 `token.{expired|invalid}` 泛化匹配把 `"model access token invalid for this model"`（模型无权/付费档不足）判成登录态失效 → 宿主把整账号标 expired 并 failover，违反契约 §6 铁律 7（模型级错误用 403/404 只搁置该模型）。探针实证 `status=401 signIn=expired` → 修复后 `status=403 signIn=kept`；真鉴权 `"user token invalid"` / `"token expired"` 仍 401 expired（4/4 正确）。
+- 回归测试 93→94，静态守卫 69→71；`node --test` 94/94、`check.mjs` 71/0。
+
 ## 1.2.28
 
 第二十九轮：按 dsh-plugin-dev 契约全文 545 行 + battle-tested 68 项交付自检逐条对照审计，新发现并修复 4 项（#104–#107）；确认其余契约项均已覆盖。
