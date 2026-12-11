@@ -182,7 +182,10 @@ export async function checkinStatus(getAuth, { fetcher } = {}) {
 
 /** 供 auth.action({id:"claim-gift"}) 调用：领取 AI 会员赠送（一次性活动，幂等）。 */
 // BUG #81：并发双击共享同一上游请求——服务端幂等不代表本地该重复 POST。
-const claimInflight = new Map()
+// BUG #115（battle-tested P2）：单飞 Map 必须挂 globalThis。宿主隔离加载两份模块副本
+// （网关 chat 与 GUI 模型测试各一份），模块级 Map 不共享 → 跨副本并发领取实测打出 2 次上游 POST。
+// 与 index.mjs 的 models/usage 缓存同一做法：Symbol.for 进程级键。
+const claimInflight = globalThis[Symbol.for("magpie.kbot.claim")] ??= new Map()
 export async function claimGiftStatus(getAuth, { signal, fetcher } = {}) {
   let auth
   try { auth = await getAuth() } catch { return { message: "未登录，请先在插件页登录" } }

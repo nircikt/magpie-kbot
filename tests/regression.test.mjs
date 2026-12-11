@@ -53,6 +53,34 @@ test("BUG-111: 只有残缺/没有账号时仍如实报错，不谎报成功", (
   })
 })
 
+// BUG-115：领取单飞 Map 必须进程级共享——宿主加载两份模块副本，模块级 Map 会让跨副本并发重复 POST。
+test("BUG-115: 两份模块副本并发领取同一账号只打一次上游 POST", async () => {
+  const a = await import("../src/activity.mjs?copy=a")
+  const b = await import("../src/activity.mjs?copy=b")
+  let calls = 0
+  const fetcher = async (url) => {
+    if (String(url).includes("/gift/claim")) {
+      calls += 1
+      await new Promise((r) => setTimeout(r, 60))
+      return new Response(JSON.stringify({ code: 0, data: { status: "CLAIMED", days: 30 } }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  const auth = { key: JSON.stringify({ utdId: "axT79claimtest00001", userId: "9101", nickname: "c", kpsWg: "K", signWg: "S", vcode: "1" }) }
+  const getAuth = async () => auth
+
+  calls = 0
+  const same = await Promise.all([a.claimGiftStatus(getAuth, { fetcher }), a.claimGiftStatus(getAuth, { fetcher })])
+  assert.equal(calls, 1, "同副本并发必须单飞")
+  assert.equal(same[0].message, same[1].message)
+
+  calls = 0
+  const cross = await Promise.all([a.claimGiftStatus(getAuth, { fetcher }), b.claimGiftStatus(getAuth, { fetcher })])
+  assert.equal(calls, 1, "跨副本并发也必须单飞（globalThis 共享）")
+  assert.equal(cross[0].message, cross[1].message)
+  assert.match(cross[0].message, /已领取 AI 会员赠送 30 天/)
+})
+
 // BUG-114：厂商没报的字段是「未知」，裸 Number(null/"")=0 会伪造已耗尽窗口、balance:0、resetsAt:0。
 test("BUG-114: current_credits/next_grant_at 为 null 或空串时不得伪造 0", async () => {
   let payload = {}

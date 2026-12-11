@@ -1,5 +1,16 @@
 # 更新记录
 
+## 1.2.36
+
+第三十七轮 fresh-eyes 自检：发现并修复 1 项领取单飞跨模块副本失效的缺口（#115）。
+
+- **#115 会员赠送领取的单飞 Map 是模块级，跨副本并发会重复 POST**：`src/activity.mjs` 的 `claimInflight` 用 `const claimInflight = new Map()`。宿主隔离加载**两份模块副本**（网关 chat 与 GUI 模型测试各一份，battle-tested P2），模块级 Map 不共享。探针实证（两份 `activity.mjs?copy=a/b` + 共享计数传输，同一账号并发领取）：**同副本并发 upstreamPOST=1，跨副本并发 upstreamPOST=2**——服务端幂等不代表本地该重复 POST，这正是代码里 BUG #81 注释声明要避免的事。`index.mjs` 的 models/usage 缓存早已挂 `globalThis[Symbol.for(...)]`，唯独领取单飞漏了。
+- 修复：`const claimInflight = globalThis[Symbol.for("magpie.kbot.claim")] ??= new Map()`，与 models/usage 同一做法。
+- 修复后探针：同副本并发 **1**、跨副本并发 **1**，两个调用方拿到同一份「已领取 AI 会员赠送 30 天」结果；#101 的取消污染判定（`cancelled` 标记 + 未取消调用方独立重发）保持不变。
+- 顺带核查：全仓其余模块级 `new Map/new Set` 只有 `CONNECTION_RETRY_CODES`（常量集合，无需共享）；`activity.mjs` 的 checkin 未登录报 `inactive` 与 battle-tested G3「未登录→inactive」一致；`todayClaimEvidence` 的秒/毫秒/ISO/无时区四种时间形态、布尔 true 不编造点数（#79/#85）、月赠排除（#80）均复核无缺口。
+- 回归测试 104→105，静态守卫 94→96。
+- `node --test` 105/105、`check.mjs` 96/0、FFFD 扫描 0。
+
 ## 1.2.35
 
 第三十六轮 fresh-eyes 自检：发现并修复 1 项额度未知被伪造成已耗尽的缺口（#114）。

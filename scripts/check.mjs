@@ -142,6 +142,9 @@ expect(!/\|登录态\|/.test(harnessSrc), "AUTH_FAILURE_RE 无裸登录态分支
 // BUG #101：并发领取的取消必须打标，未取消的共享调用方独立重发。
 expect(activitySrc.includes("cancelled: true"), "claim 取消结果打 cancelled 标记", "BUG #101 回退：取消污染共享领取")
 expect(activitySrc.includes("!shared?.cancelled"), "claim 共享路径检测取消污染", "BUG #101 回退")
+// BUG #115（battle-tested P2）：领取单飞 Map 必须挂 globalThis，两份模块副本才共享。
+expect(/const claimInflight = globalThis\[Symbol\.for\("magpie\.kbot\.claim"\)\] \?\?= new Map\(\)/.test(activitySrc), "claim 单飞挂 globalThis", "BUG #115 回退：跨副本重复 POST")
+expect(!/^const claimInflight = new Map\(\)/m.test(activitySrc), "claim 单飞不再是模块级 Map", "BUG #115 回退")
 // BUG #103：insufficient 不得裸匹配（权限/存储不足会误标余额耗尽）。
 expect(!/insufficient\|/.test(harnessSrc), "INSUFFICIENT_RE 无裸 insufficient 分支", "BUG #103 回退：权限不足被当额度不足")
 // BUG #104：429 额度耗尽必须补网关 failCredit 命中词（否则指数重试放大 30–50s）。
