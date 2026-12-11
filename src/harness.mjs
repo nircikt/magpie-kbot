@@ -332,6 +332,47 @@ export async function consumeChatStream(response, { onFrame, onDelta, signal, id
     })
   }
 
+  // 单行 SSE 处理（循环与 EOF 冲刷共用，BUG #90）。
+  const handleLine = (raw) => {
+    const line = raw.replace(/\r$/, "").trim()
+    if (!line || line.startsWith(":") || !line.startsWith("data:")) return
+    const payload = line.slice(5).trim()
+    lastDataAt = Date.now()
+    if (payload === "[DONE]") { finished = true; return }
+    let frame
+    try { frame = JSON.parse(payload) } catch { return }
+    if (frame.errorCode || frame.error) {
+      const msg = frame.errorMsg || frame.error?.message || `上游错误 ${frame.errorCode}`
+      const err = new Error(msg)
+      if (isAuthFailure(msg)) { err.status = 401; err.signIn = "expired" }
+      if (isInsufficient(msg)) err.insufficient = true
+      throw err
+    }
+    if (frame.usage) usage = frame.usage
+    const choice = frame.choices?.[0]
+    if (choice?.finish_reason && choice.finish_reason !== "null") finishReason = choice.finish_reason
+    const delta = choice?.delta
+    if (!delta) return
+    if (Array.isArray(delta.tool_calls)) {
+      for (const call of delta.tool_calls) {
+        const slot = Number(call?.index) || 0
+        const current = toolCalls.get(slot) || { id: "", type: "function", function: { name: "", arguments: "" } }
+        if (call.id) current.id = call.id
+        if (call.type) current.type = call.type
+        if (call.function?.name) current.function.name += call.function.name
+        if (call.function?.arguments) current.function.arguments += call.function.arguments
+        toolCalls.set(slot, current)
+      }
+    }
+    if (typeof delta.content === "string" && delta.content) {
+      text += delta.content
+      if (!onFrame) onDelta?.(delta.content)
+    }
+    // 思维链单独累计：非流式响应靠它回 reasoning_content，不能被当作正文混进 content。
+    if (typeof delta.reasoning_content === "string" && delta.reasoning_content) reasoning += delta.reasoning_content
+    onFrame?.(delta)
+  }
+
   try {
     while (!finished) {
       if (signal?.aborted) break
@@ -344,45 +385,17 @@ export async function consumeChatStream(response, { onFrame, onDelta, signal, id
       buffer += decoder.decode(value, { stream: true })
       let index
       while ((index = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, index).replace(/\r$/, "").trim()
+        const raw = buffer.slice(0, index)
         buffer = buffer.slice(index + 1)
-        if (!line || line.startsWith(":") || !line.startsWith("data:")) continue
-        const payload = line.slice(5).trim()
-        lastDataAt = Date.now()
-        if (payload === "[DONE]") { finished = true; break }
-        let frame
-        try { frame = JSON.parse(payload) } catch { continue }
-        if (frame.errorCode || frame.error) {
-          const msg = frame.errorMsg || frame.error?.message || `上游错误 ${frame.errorCode}`
-          const err = new Error(msg)
-          if (isAuthFailure(msg)) { err.status = 401; err.signIn = "expired" }
-          if (isInsufficient(msg)) err.insufficient = true
-          throw err
-        }
-        if (frame.usage) usage = frame.usage
-        const choice = frame.choices?.[0]
-        if (choice?.finish_reason && choice.finish_reason !== "null") finishReason = choice.finish_reason
-        const delta = choice?.delta
-        if (!delta) continue
-        if (Array.isArray(delta.tool_calls)) {
-          for (const call of delta.tool_calls) {
-            const slot = Number(call?.index) || 0
-            const current = toolCalls.get(slot) || { id: "", type: "function", function: { name: "", arguments: "" } }
-            if (call.id) current.id = call.id
-            if (call.type) current.type = call.type
-            if (call.function?.name) current.function.name += call.function.name
-            if (call.function?.arguments) current.function.arguments += call.function.arguments
-            toolCalls.set(slot, current)
-          }
-        }
-        if (typeof delta.content === "string" && delta.content) {
-          text += delta.content
-          if (!onFrame) onDelta?.(delta.content)
-        }
-        // 思维链单独累计：非流式响应靠它回 reasoning_content，不能被当作正文混进 content。
-        if (typeof delta.reasoning_content === "string" && delta.reasoning_content) reasoning += delta.reasoning_content
-        onFrame?.(delta)
+        handleLine(raw)
+        if (finished) break
       }
+    }
+    // BUG #90：EOF 时残留 buffer（末帧无结尾换行符）必须冲刷消费，
+    // 否则最后一帧的正文/finish_reason/usage 被静默丢弃（宿主记 0 token）。
+    if (!finished && !signal?.aborted) {
+      buffer += decoder.decode()
+      if (buffer) handleLine(buffer)
     }
   } catch (error) {
     // 宿主取消优先于超时：取消与看门狗竞态时保留已收数据正常返回，不把 504 抛给已断开的客户端。

@@ -294,6 +294,21 @@ test("宿主注入的 options.fetch 被优先使用（BUG #64）", async () => {
   await KbotPlugin() // 恢复全局 fetch，避免污染后续测试
 })
 
+test("BUG-90: SSE 末帧无结尾换行时 EOF 冲刷残留 buffer，不丢 finish/usage/正文", async () => {
+  const enc = new TextEncoder()
+  const body = 'data:{"choices":[{"index":0,"delta":{"content":"你好"},"finish_reason":null}]}\n\n'
+    + 'data:{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
+  const res = new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode(body)); c.close() } }), { status: 200, headers: { "content-type": "text/event-stream" } })
+  const r = await consumeChatStream(res, {})
+  assert.equal(r.text, "你好")
+  assert.equal(r.finishReason, "stop")
+  assert.equal(r.usage?.total_tokens, 7)
+  // [DONE] 之后的残留不再消费（正常终止语义不变）
+  const res2 = new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode('data:{"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"stop"}]}\n\ndata:[DONE]\n\ntrailing')); c.close() } }), { status: 200, headers: { "content-type": "text/event-stream" } })
+  const r2 = await consumeChatStream(res2, {})
+  assert.equal(r2.text, "a")
+})
+
 test("consumeChatStream 组装 tool_calls 并透传 finish_reason", async () => {
   const response = new Response(sseBody(CHAT_FRAMES), { status: 200, headers: { "content-type": "text/event-stream" } })
   const frames = []

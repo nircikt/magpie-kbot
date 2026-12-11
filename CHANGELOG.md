@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.2.14
+
+第十五轮全面自检：1 项确认 bug（SSE EOF 残留 buffer 丢末帧），先复现后修复；UTF-8 跨 chunk 切分实测正常。
+
+- **EOF 残留 buffer 丢末帧（BUG #90）**：上游末帧不带结尾换行符即 EOF 时，残留 buffer 从未被消费——最后一帧的正文/finish_reason/usage 静默丢失（探针：finishReason=null、usage=null，宿主记 0 token）。现把单行处理提取为 handleLine，循环与 EOF 冲刷共用；`[DONE]` 正常终止语义不变（其后残留不消费）。修复后 finishReason=stop、usage.total_tokens=7、正文完整。
+- 测试 77→78，check 51/0。
+
 ## 1.2.13
 
 第十四轮全面自检：1 项确认 bug（额度缓存实例级导致跨实例重复打上游），先复现后修复；登录页协议/服务端收尾、活动判定尾部、看门狗阈值（真实重推理实测最大帧间隔 5s）、契约核对均无新缺陷。
