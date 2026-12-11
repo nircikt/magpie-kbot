@@ -160,6 +160,10 @@ let countdown = 0;
 
 function showMsg(text, ok) { msg.textContent = text || ""; msg.className = ok ? "msg ok" : "msg"; }
 function done(ticket) {
+  // BUG #92：登录成功（扫码或短信）必须停掉 QR 轮询并作废 token——本地服务随 finish 关闭，
+  // 残留定时器会每 1.5s 对已关闭服务空转报错（短信路径原先漏停）。
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  qrToken = "";
   document.getElementById("form-area").style.display = "none";
   document.getElementById("done").style.display = "block";
   post("/api/ticket", { ticket }).catch(() => {});

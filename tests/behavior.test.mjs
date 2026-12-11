@@ -877,6 +877,47 @@ test("登录页脚本：二维码过期不叠加轮询、网络异常按钮可�
   }
 })
 
+test("BUG-92: 短信登录成功后 QR 轮询定时器必须停掉，不对已关闭服务空转", async () => {
+  const fx = await loginPageFixture(async (url) => {
+    if (url.includes("getTokenForQrcodeLogin")) {
+      return new Response(JSON.stringify({ data: { members: { token: "tok1" } } }), { status: 200, headers: { "set-cookie": "p=1" } })
+    }
+    if (url.includes("getServiceTicketByQrcodeToken")) return new Response(JSON.stringify({ status: 0 }), { status: 200 })
+    if (url.includes("custom/login/commit")) return new Response(JSON.stringify({ status: 20000, data: "sta-sms" }), { status: 200 })
+    return new Response("{}", { status: 404 })
+  })
+  try {
+    const scripts = [...fx.html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+    const els = new Map()
+    const el = (id) => {
+      if (!els.has(id)) els.set(id, { id, style: {}, textContent: "", className: "", innerHTML: "", disabled: false, value: "", handlers: {}, classList: { toggle() {} }, addEventListener(t, f) { this.handlers[t] = f }, focus() {} })
+      return els.get(id)
+    }
+    const intervals = new Map()
+    let seq = 0
+    const context = vm.createContext({
+      document: { getElementById: el, querySelectorAll: () => [] },
+      fetch: (u, init) => globalThis.fetch(new URL(u, fx.url).href, init),
+      setInterval: (fn) => { seq += 1; intervals.set(seq, fn); return seq },
+      clearInterval: (id) => { intervals.delete(id) },
+      setTimeout, clearTimeout, console,
+    })
+    vm.runInContext(scripts[0], context)
+    vm.runInContext(scripts[1], context)
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(intervals.size, 1, "初始只应有一个轮询定时器")
+    el("phone").value = "13800138000"
+    el("sms").value = "123456"
+    await el("login").handlers.click()
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(intervals.size, 0, "短信登录成功后不得残留轮询定时器")
+    assert.equal(el("done").style.display, "block")
+    await fx.pending
+  } finally {
+    fx.restore()
+  }
+})
+
 test("短信发送有服务端 60s 冷却，绕过页面倒计时也刷不动（BUG #76）", async () => {
   const fx = await loginPageFixture(async (url) => {
     if (url.includes("wsg_access")) {
