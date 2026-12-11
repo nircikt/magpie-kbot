@@ -10,19 +10,19 @@ const BASE_URI = "https://uop.quark.cn/cas/"
 const CLIENT_ID = "533"
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"
 const UTDID = newUtdId()
+// BUG #98（#82 同类残留）：pageFetch 原是模块级——两个实例并发开登录页时，后开的
+// 会接管先开页面的上游传输。现传输由 startLoginPage 按实例贯穿所有助手，不再共享可变全局。
 const UPSTREAM_MS = 20_000
-// BUG #82：登录页是进程级单例（占本地端口），传输由发起实例在 startLoginPage 设定，不靠全局 configureFetch。
-let pageFetch = null
 
 // BUG #93：握手 + body 读取共用一个超时预算与 controller——headers 200 后 body stall
 // 原先会让 response.json() 永久挂起，登录页卡死且连接不释放。
-function timedJson(url, init = {}) {
+function timedJson(url, init = {}, fetchImpl) {
   const controller = new AbortController()
-  const task = (pageFetch || httpFetch)(url, { ...init, signal: controller.signal }).then((response) => response.json())
+  const task = (fetchImpl || httpFetch)(url, { ...init, signal: controller.signal }).then((response) => response.json())
   return withTimeout(task, UPSTREAM_MS, `登录上游请求超时（${UPSTREAM_MS}ms）`, 504, controller)
 }
 
-function post(path, body) {
+function post(path, body, fetchImpl) {
   return timedJson(`${BASE_URI}${path}`, {
     method: "POST",
     headers: {
@@ -31,14 +31,14 @@ function post(path, body) {
       referer: `${BASE_URI}custom/login?custom_login_type=mobile&client_id=${CLIENT_ID}&display=pc`,
     },
     body: new URLSearchParams(body).toString(),
-  })
+  }, fetchImpl)
 }
 
-function sendLoginSms(phone) {
-  return uopAccessRequest({ method: "cas.sendSmsCodeForLogin", utdid: UTDID, params: { mobile: phone }, fetcher: pageFetch })
+function sendLoginSms(phone, fetchImpl) {
+  return uopAccessRequest({ method: "cas.sendSmsCodeForLogin", utdid: UTDID, params: { mobile: phone }, fetcher: fetchImpl })
 }
 
-function commitLogin({ phone, smsCode }) {
+function commitLogin({ phone, smsCode }, fetchImpl) {
   return post("custom/login/commit?custom_login_type=mobile", {
     display: "pc",
     client_id: CLIENT_ID,
@@ -52,14 +52,14 @@ function commitLogin({ phone, smsCode }) {
     scene_v2: "1ml1ondj",
     login_name: phone,
     sms_code: smsCode,
-  })
+  }, fetchImpl)
 }
 
-async function qrToken() {
+async function qrToken(fetchImpl) {
   // 需要读响应头（set-cookie），故两阶段：握手与 json 读取共用同一 controller 与预算（BUG #93）。
   const controller = new AbortController()
   const response = await withTimeout(
-    (pageFetch || httpFetch)(`https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin?client_id=${CLIENT_ID}`, { headers: { "user-agent": USER_AGENT }, signal: controller.signal }),
+    (fetchImpl || httpFetch)(`https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin?client_id=${CLIENT_ID}`, { headers: { "user-agent": USER_AGENT }, signal: controller.signal }),
     UPSTREAM_MS, `登录上游请求超时（${UPSTREAM_MS}ms）`, 504, controller,
   )
   const json = await withTimeout(response.json(), UPSTREAM_MS, `登录上游响应读取超时（${UPSTREAM_MS}ms）`, 504, controller)
@@ -77,10 +77,10 @@ async function qrToken() {
   return { token, qr: `https://su.quark.cn/8_iWD15?${query}`, jar }
 }
 
-function qrPoll(token, jar) {
+function qrPoll(token, jar, fetchImpl) {
   return timedJson(`https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken?token=${encodeURIComponent(token)}&client_id=${CLIENT_ID}`, {
     headers: { "user-agent": USER_AGENT, cookie: jar },
-  })
+  }, fetchImpl)
 }
 
 export function pageHtml(nonce) {
@@ -275,7 +275,8 @@ loadQr();
 }
 
 export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady, fetcher } = {}) {
-  pageFetch = typeof fetcher === "function" ? fetcher : null
+  // BUG #98：传输随实例——本页面所有上游调用只用发起实例注入的 fetcher，并发页面互不接管。
+  const instanceFetch = typeof fetcher === "function" ? fetcher : null
   return new Promise((resolve, reject) => {
     let settled = false
     let server = null
@@ -326,14 +327,14 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady, f
         return
       }
       if (url.pathname === "/api/qr") {
-        qrToken()
+        qrToken(instanceFetch)
           .then((data) => { jars.set(data.token, data.jar); reply(response, { token: data.token, qr: data.qr }) })
           .catch((error) => reply(response, { error: String(error.message) }))
         return
       }
       if (url.pathname === "/api/qr/poll") {
         const token = url.searchParams.get("token") || ""
-        qrPoll(token, jars.get(token) || "")
+        qrPoll(token, jars.get(token) || "", instanceFetch)
           .then((json) => {
             const status = Number(json?.status)
             const ticket = json?.data?.members?.service_ticket || ""
@@ -363,7 +364,7 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady, f
                 reply(response, { ok: false, message: "发送过于频繁，请 60 秒后再试" })
                 return
               }
-              const json = await sendLoginSms(phone)
+              const json = await sendLoginSms(phone, instanceFetch)
               const status = String(json?.status ?? "")
               const message = String(json?.message ?? "")
               const ok = status === "20000" || status === "2000000"
@@ -373,7 +374,7 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady, f
               return
             }
             if (url.pathname === "/api/sms/login") {
-              const json = await commitLogin({ phone: payload.phone, smsCode: payload.smsCode })
+              const json = await commitLogin({ phone: payload.phone, smsCode: payload.smsCode }, instanceFetch)
               const ticket = typeof json?.data === "string" ? json.data : ""
               reply(response, { ticket, message: ticket ? "" : json?.message || "登录失败" })
               if (ticket) finish(null, { serviceTicket: ticket })

@@ -1073,6 +1073,25 @@ test("BUG-78: checkin 组合 bill 实证——usage 无流水但 todayGifted>0 �
   }
 })
 
+test("BUG-98: 并发登录页传输随实例，A 页上游不被 B 实例 fetcher 接管", async () => {
+  const calls = { A: 0, B: 0 }
+  const qrResponse = () => new Response(JSON.stringify({ data: { members: { token: "tok-" + Math.random().toString(36).slice(2) } } }), { status: 200, headers: { "content-type": "application/json", "set-cookie": "c=1; Path=/" } })
+  let urlA = "", urlB = ""
+  const pA = startLoginPage({ open: false, fetcher: async () => { calls.A += 1; return qrResponse() }, onReady: (u) => { urlA = u }, timeoutMs: 1500 })
+  const pB = startLoginPage({ open: false, fetcher: async () => { calls.B += 1; return qrResponse() }, onReady: (u) => { urlB = u }, timeoutMs: 1500 })
+  const settled = Promise.allSettled([pA, pB])
+  try {
+    await new Promise((r) => setTimeout(r, 200))
+    const res = await fetch(urlA + "api/qr")
+    const json = await res.json()
+    assert.ok(json.token, "A 页应拿到二维码 token")
+    assert.equal(calls.A, 1, "A 页上游必须走 A 实例 fetcher")
+    assert.equal(calls.B, 0, "B 实例 fetcher 不得接管 A 页")
+  } finally {
+    await settled // 超时收尾关闭两个本地服务，不留 listening socket
+  }
+})
+
 test("BUG-96: LevelDB 压实后账号在 .ldb 也能导入；.log 新值优先于旧表", () => {
   const root = mkdtempSync(join(tmpdir(), "kbot-bug96-"))
   try {

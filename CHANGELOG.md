@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.2.22
+
+第二十三轮全面自检：1 项确认 bug（登录页传输仍是模块级，#82 同类残留），先复现后修复；流式分支中段与 UOP 通道复审无新缺陷。
+
+- **并发登录页串传输（BUG #98）**：`pageFetch` 模块级可变——两个实例并发开登录页（GUI + 网关各触发一次登录）时，后开实例接管先开页面的全部上游调用（探针：A 页 /api/qr 实际走 B fetcher，callsA=0 callsB=1）。现删除模块级 pageFetch，`startLoginPage` 按实例把 fetcher 贯穿 timedJson/post/sendLoginSms/commitLogin/qrToken/qrPoll。修复后 callsA=1 callsB=0。
+- 复审确认无缺陷：流式中途错误走 SSE 错误帧+[DONE]、cancel 置 closed 防 ERR_INVALID_STATE、uop 签名/票据续期三次上限、登录页来源三重校验+nonce+短信冷却。
+- 测试 85→86，check 51/0。
+
 ## 1.2.21
 
 第二十二轮全面自检：1 项确认 bug（非流式响应丢失上游 finish_reason），先复现后修复；WSG/协议/错误出口段复审无新缺陷。
