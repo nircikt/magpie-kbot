@@ -464,7 +464,7 @@ export async function KbotPlugin(_input, options) {
               // 已取消直接短路：不依赖 fetch 实现是否 honoring signal，保证零上游调用。
               if (abortController.signal.aborted) return errorResponse("客户端已取消", 499)
               try {
-                const { usage, toolCalls, text, reasoning } = await chat(credential, {
+                const { usage, toolCalls, text, reasoning, finishReason } = await chat(credential, {
                   model: requested.model,
                   messages,
                   extra,
@@ -473,7 +473,7 @@ export async function KbotPlugin(_input, options) {
                 })
                 // 客户端已断开：按 499 报取消，不把半截正文当成功、也不把取消当上游故障。
                 if (abortController.signal.aborted) return errorResponse("客户端已取消", 499)
-                return new Response(JSON.stringify(jsonCompletion(completionId, body.model || requested.model, text, usage, toolCalls, reasoning)), {
+                return new Response(JSON.stringify(jsonCompletion(completionId, body.model || requested.model, text, usage, toolCalls, reasoning, finishReason)), {
                   status: 200,
                   headers: { "content-type": "application/json; charset=utf-8" },
                 })

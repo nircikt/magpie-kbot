@@ -214,6 +214,31 @@ test("插件导出 checkin 活动钩子", async () => {
   assert.equal(r.outcome, "inactive")
 })
 
+test("BUG-97: 非流式透传上游 finish_reason（length 不被改写成 stop）", async () => {
+  const SSE = [
+    'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"partial"}}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":5,"completion_tokens":10,"total_tokens":15}}',
+    'data: [DONE]',
+    '',
+  ].join("\n\n")
+  const fake = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/harness/models")) return new Response("{}", { status: 500 })
+    if (url.includes("/harness/chat/completions")) return new Response(SSE, { status: 200, headers: { "content-type": "text/event-stream" } })
+    return new Response("{}", { status: 404 })
+  }
+  const plugin = await KbotPlugin(undefined, { fetch: fake })
+  const auth = { key: JSON.stringify({ nickname: "t", userId: "9", utdId: "axT79fr-" + Math.random().toString(36).slice(2), kpsWg: "k", signWg: "s", vcode: "1" }) }
+  const loader = await plugin.auth.loader(async () => auth)
+  const req = new Request("http://local/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "qwen3.8-flash", messages: [{ role: "user", content: "hi" }], stream: false }) })
+  const res = await loader.fetch(req)
+  const json = await res.json()
+  assert.equal(json.choices[0].finish_reason, "length")
+  // 单元层：缺省仍 stop，tool_calls 优先。
+  assert.equal(jsonCompletion("id", "m", "x", undefined).choices[0].finish_reason, "stop")
+  assert.equal(jsonCompletion("id", "m", "", undefined, [{ id: "t", type: "function", function: { name: "f", arguments: "{}" } }], undefined, "length").choices[0].finish_reason, "tool_calls")
+})
+
 test("BUG-95: 200 + 非 SSE content-type + body stall，openChatStream 按 5s 超时而非挂死", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const stall = () => new Response(new ReadableStream({ start() {} }), { status: 200, headers: { "content-type": "application/json" } })

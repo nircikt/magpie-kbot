@@ -26,7 +26,7 @@ export function encodeDone() {
   return "data: [DONE]\n\n"
 }
 
-export function jsonCompletion(id, model, text, usage, toolCalls, reasoning) {
+export function jsonCompletion(id, model, text, usage, toolCalls, reasoning, finishReason) {
   const message = { role: "assistant", content: text || (toolCalls?.length ? null : "") }
   if (toolCalls?.length) message.tool_calls = toolCalls
   // 上游 enable_thinking=true 时非流式也要把思维链带回去，否则宿主看到的是空推理。
@@ -36,7 +36,9 @@ export function jsonCompletion(id, model, text, usage, toolCalls, reasoning) {
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model,
-    choices: [{ index: 0, message, finish_reason: toolCalls?.length ? "tool_calls" : "stop" }],
+    // BUG #97：上游 finish_reason（length/content_filter 等）必须透传，改写成 stop
+    // 会让宿主把截断输出当完整回答（流式路径早已透传，非流式此前丢失）。
+    choices: [{ index: 0, message, finish_reason: toolCalls?.length ? "tool_calls" : (finishReason || "stop") }],
     // 上游 SSE 最后一帧带真实 usage；缺失时才回退 0，不再无条件写死。
     usage: normalizeUsage(usage),
   }

@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.2.21
+
+第二十二轮全面自检：1 项确认 bug（非流式响应丢失上游 finish_reason），先复现后修复；WSG/协议/错误出口段复审无新缺陷。
+
+- **finish_reason 改写（BUG #97）**：非流式路径 `jsonCompletion` 把 finish_reason 硬编码为 stop（或 tool_calls），上游 `length`（max_tokens 截断）/`content_filter` 被静默改写——宿主把截断输出当完整回答。流式路径早已透传（对照探针 length ✓）。现 `chat()` 返回的 finishReason 透传进 `jsonCompletion` 第 7 参；缺省仍 stop，tool_calls 优先。探针：非流式 stop→length。
+- 复审确认无缺陷：wsg 加解密（SECURE_NO 前缀、md5 派生 key=iv）、normalizeUsage 真实 token、errorResponse 429 必带 retry-after、`type: undefined` 经解构默认值兜底 provider_error（显示层红action 假象，实测非 bug）。
+- 测试 84→85，check 51/0。
+
 ## 1.2.20
 
 第二十一轮全面自检：1 项确认 bug（LevelDB 压实后本机导入误报未登录），先复现后修复；签名/加密段复审无缺陷。
