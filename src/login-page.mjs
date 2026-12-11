@@ -82,7 +82,7 @@ function qrPoll(token, jar) {
   }).then((response) => response.json())
 }
 
-function pageHtml(nonce) {
+export function pageHtml(nonce) {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -190,17 +190,24 @@ async function loadQr() {
 }
 
 let pollTimer = null;
+let pollBusy = false;
 function pollQr() {
   // 单例定时器（BUG #73）：过期重载不再叠加轮询；成功后停表，避免对已关闭服务空转报错。
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
-    if (!qrToken) return;
+    // BUG #84：并发锁 + 过期响应丢弃。上游慢于轮询间隔时不再并发 poll；
+    // 旧 token 的 expired 响应不能把刚重载的新二维码覆盖掉（用户正扫的码被换走）。
+    if (!qrToken || pollBusy) return;
+    const token = qrToken;
+    pollBusy = true;
     try {
-      const response = await fetch("/api/qr/poll?token=" + encodeURIComponent(qrToken));
+      const response = await fetch("/api/qr/poll?token=" + encodeURIComponent(token));
       const data = await response.json();
+      if (token !== qrToken) return;
       if (data.ticket) { clearInterval(pollTimer); pollTimer = null; qrTip.textContent = "扫码成功"; done(data.ticket); }
       else if (data.expired) { qrToken = ""; loadQr(); }
     } catch {}
+    finally { pollBusy = false; }
   }, 1500);
 }
 

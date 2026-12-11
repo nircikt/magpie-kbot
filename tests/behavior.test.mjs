@@ -828,6 +828,41 @@ test("BUG-78: 卡片按钮 claim-gift 走 auth.action，usage 声明 actions", a
   })
 })
 
+test("BUG-84: QR 轮询并发锁+过期响应丢弃——慢上游不重载掉新二维码", async () => {
+  const vm = await import("node:vm")
+  const { pageHtml } = await import("../src/login-page.mjs")
+  const html = pageHtml("nonce-84")
+  const script = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"))
+  const calls = { qr: 0, poll: [] }
+  let seq = 0
+  const el = () => ({ textContent: "", className: "", innerHTML: "", value: "", disabled: false, style: {}, focus() {}, addEventListener() {} })
+  const timers = new Set()
+  const sandbox = {
+    document: { getElementById: () => el(), querySelectorAll: () => [] },
+    qrcode: () => ({ addData() {}, make() {}, createSvgTag: () => "<svg></svg>" }),
+    fetch: async (url) => {
+      const u = String(url)
+      if (u === "/api/qr") { seq += 1; calls.qr += 1; return { json: async () => ({ token: `T${seq}`, qr: `qr-${seq}` }) } }
+      if (u.startsWith("/api/qr/poll")) {
+        const token = new URL(u, "http://x").searchParams.get("token")
+        calls.poll.push(token)
+        if (token === "T1") { await new Promise((r) => setTimeout(r, 2500)); return { json: async () => ({ ticket: "", expired: true }) } }
+        return { json: async () => ({ ticket: "", expired: false }) }
+      }
+      return { json: async () => ({}) }
+    },
+    setInterval: (fn, ms) => { const id = setInterval(fn, ms); timers.add(id); return id },
+    clearInterval: (id) => { timers.delete(id); clearInterval(id) },
+    setTimeout, clearTimeout, JSON, encodeURIComponent, URL,
+  }
+  vm.createContext(sandbox)
+  vm.runInContext(script, sandbox)
+  await new Promise((r) => setTimeout(r, 6000))
+  for (const id of timers) clearInterval(id)
+  assert.equal(calls.qr, 2, "只应初始+一次过期重载，旧 token 的 expired 不得再触发重载")
+  assert.equal(calls.poll.filter((t) => t === "T1").length, 1, "慢上游期间不得并发重复 poll 同一 token")
+})
+
 test("BUG-83: GET /api/* 也挡 DNS rebinding——攻击者 Host 403，回环 Host 正常", async () => {
   const { startLoginPage } = await import("../src/login-page.mjs")
   const http = await import("node:http")
