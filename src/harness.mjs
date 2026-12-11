@@ -193,7 +193,9 @@ export async function listModels(account) {
     504,
     modelsController,
   )
-  const text = await response.text()
+  // BUG #93：META_MS 原先只覆盖握手；headers 200 后 body 永久 stall 会挂死整个读取。
+  // body 读取纳入同一超时与 controller，超时真正断开连接。
+  const text = await withTimeout(response.text(), META_MS, `模型目录响应读取超时（${META_MS}ms）`, 504, modelsController)
   let json
   try { json = JSON.parse(text) } catch {
     // BUG #86：非 JSON 的 HTTP 错误体（如 401 denied）必须在解析失败处就带状态码，
@@ -252,7 +254,8 @@ export async function openChatStream(account, { model, messages, extra = {}, sig
   })
   const response = await withTimeout(fetchPromise, budget, `上游首字节超时（${budget}ms）`, 504, ttfbController)
   if (!response.ok) {
-    const text = await response.text().catch(() => "")
+    // BUG #93：错误体读取也要有界，stall 时按空体走状态码分支而不是永久挂起。
+    const text = await withTimeout(response.text(), 5_000, "上游错误体读取超时（5000ms）", 504, ttfbController).catch(() => "")
     const err = parseErrorPayload(text) || new Error(`请求失败 HTTP ${response.status}：${text.slice(0, 200)}`)
     err.status = err.status || response.status
     // BUG #86：401 无论错误体长什么样都是真实鉴权失败，必须显式带 signIn 供宿主提示重登。
@@ -467,9 +470,9 @@ export async function readUsage(account, { signal } = {}) {
     504,
     usageController,
   )
-  const text = await response.text()
+  // BUG #93：body 读取纳入同一超时，headers 后 stall 不再挂死。
+  const text = await withTimeout(response.text(), META_MS, `额度响应读取超时（${META_MS}ms）`, 504, usageController)
   // HTTP 层失败必须带真实状态码抛出（BUG #75）：401 非 JSON 体原先被当「响应无法解析」，
-  // 鉴权失效被误标 kept，用户卡在坏账号上。
   if (!response.ok) {
     throw Object.assign(new Error(`额度请求失败 HTTP ${response.status}：${text.slice(0, 120)}`), { status: response.status })
   }
@@ -506,7 +509,8 @@ export async function readDailyBill(account, { signal } = {}) {
     504,
     billController,
   )
-  const text = await response.text()
+  // BUG #93：body 读取纳入同一超时，headers 后 stall 不再挂死。
+  const text = await withTimeout(response.text(), META_MS, `每日赠送响应读取超时（${META_MS}ms）`, 504, billController)
   if (!response.ok) {
     throw Object.assign(new Error(`每日赠送读取失败 HTTP ${response.status}：${text.slice(0, 120)}`), { status: response.status })
   }
@@ -554,7 +558,8 @@ export async function claimMemberGift(account, { signal } = {}) {
     504,
     claimController,
   )
-  const text = await response.text()
+  // BUG #93：body 读取纳入同一超时，headers 后 stall 不再挂死。
+  const text = await withTimeout(response.text(), META_MS, `领取响应读取超时（${META_MS}ms）`, 504, claimController)
   if (!response.ok) {
     throw Object.assign(new Error(`领取请求失败 HTTP ${response.status}：${text.slice(0, 120)}`), { status: response.status })
   }

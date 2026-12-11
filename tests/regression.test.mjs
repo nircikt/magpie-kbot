@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { isAuthFailure, parseErrorPayload, wgOf, listModels, openChatStream } from "../src/harness.mjs"
+import { isAuthFailure, parseErrorPayload, wgOf, listModels, openChatStream, readUsage, readDailyBill, claimMemberGift } from "../src/harness.mjs"
 import { evaluateActivity, todayClaimEvidence } from "../src/activity.mjs"
 import { signatureText, signRequest, uopSignatureText } from "../src/signer.mjs"
 import { KbotPlugin } from "../index.mjs"
@@ -212,4 +212,23 @@ test("插件导出 checkin 活动钩子", async () => {
   assert.equal(typeof plugin.auth.checkin, "function")
   const r = await plugin.auth.checkin(async () => ({ key: "" }))
   assert.equal(r.outcome, "inactive")
+})
+
+test("BUG-93: headers 200 后 body 永久 stall，四路 meta 读取按 META_MS 超时 504 而非挂死", async (t) => {
+  // 用 mock timers 快进 20s，避免真等；stall 流永不 close，修复前 text() 永久挂起。
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const stall = () => new Response(new ReadableStream({ start() {} }), { status: 200, headers: { "content-type": "application/json" } })
+  const account = { utdId: "axT79stall", userId: "1", kpsWg: "k", signWg: "s", vcode: "1", fetcher: async () => stall() }
+  const results = []
+  const track = (p) => p.then(() => results.push("resolved"), (e) => results.push(e.status))
+  track(readUsage(account))
+  track(listModels(account))
+  track(readDailyBill(account))
+  track(claimMemberGift(account))
+  // 先让四路微任务走到 body 读取并挂上超时定时器，再快进。
+  await new Promise((r) => setImmediate(r))
+  t.mock.timers.tick(20_000)
+  await new Promise((r) => setImmediate(r))
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(results, [504, 504, 504, 504], "四路都必须超时拒绝而不是永久挂起")
 })

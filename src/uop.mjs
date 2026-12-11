@@ -64,7 +64,8 @@ export async function uopAccessRequest({ method, utdid, params = {}, fetcher }) 
     504,
     controller,
   )
-  const text = await response.text()
+  // BUG #93：body 读取纳入同一超时，headers 后 stall 不再挂死。
+  const text = await withTimeout(response.text(), 20_000, "WSG 通道响应读取超时（20000ms）", 504, controller)
   if (!text.startsWith("Nx")) throw new Error(text.slice(0, 200) || `WSG 通道返回 HTTP ${response.status}`)
   try { return JSON.parse(wsgDecrypt(text.trim())) } catch { throw new Error("WSG 响应无法解析") }
 }

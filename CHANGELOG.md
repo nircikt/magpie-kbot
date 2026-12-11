@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.2.17
+
+第十八轮全面自检：1 类确认 bug（meta 接口 body 读取无超时，headers 后 stall 永久挂死），覆盖 6 处调用点，先复现后修复；传输/签名/登录装配段复审无新缺陷。
+
+- **body stall 挂死（BUG #93）**：`withTimeout` 原先只包住 fetch 握手，`response.text()/json()` 无界——上游回 200 headers 后 body 永久 stall 时，模型目录/额度/每日赠送/领取四路全部挂死（探针 2.5s 守卫：HANG×4），登录页与 WSG 通道同病。现 body 读取纳入同一超时预算与 controller（超时真正 abort 断连）：harness 四处 meta + openChatStream 错误体（5s）+ login-page timedJson/qrToken 两阶段 + uop WSG 通道。修复后探针四路均 `rejected:504`（20s 预算）。
+- 登录页删除死代码 timedFetch（被 timedJson 取代）。
+- 测试 80→81（mock timers 快进 20s 的 stall 回归），check 51/0。
+
 ## 1.2.16
 
 第十七轮全面自检：1 项确认 bug（短信登录成功后 QR 轮询定时器未停），先复现后修复；扫码路径实测已自行停表（无缺陷），模型行字段/套餐映射/登录页服务端处理器复审无新缺陷。

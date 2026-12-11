@@ -14,20 +14,16 @@ const UPSTREAM_MS = 20_000
 // BUG #82：登录页是进程级单例（占本地端口），传输由发起实例在 startLoginPage 设定，不靠全局 configureFetch。
 let pageFetch = null
 
-// 登录链路上游请求统一走注入 fetch + 20s 超时（BUG #71/#72）：挂起不能把登录页永久挂住。
-function timedFetch(url, init = {}) {
+// BUG #93：握手 + body 读取共用一个超时预算与 controller——headers 200 后 body stall
+// 原先会让 response.json() 永久挂起，登录页卡死且连接不释放。
+function timedJson(url, init = {}) {
   const controller = new AbortController()
-  return withTimeout(
-    (pageFetch || httpFetch)(url, { ...init, signal: controller.signal }),
-    UPSTREAM_MS,
-    `登录上游请求超时（${UPSTREAM_MS}ms）`,
-    504,
-    controller,
-  )
+  const task = (pageFetch || httpFetch)(url, { ...init, signal: controller.signal }).then((response) => response.json())
+  return withTimeout(task, UPSTREAM_MS, `登录上游请求超时（${UPSTREAM_MS}ms）`, 504, controller)
 }
 
 function post(path, body) {
-  return timedFetch(`${BASE_URI}${path}`, {
+  return timedJson(`${BASE_URI}${path}`, {
     method: "POST",
     headers: {
       "content-type": "application/x-www-form-urlencoded",
@@ -35,7 +31,7 @@ function post(path, body) {
       referer: `${BASE_URI}custom/login?custom_login_type=mobile&client_id=${CLIENT_ID}&display=pc`,
     },
     body: new URLSearchParams(body).toString(),
-  }).then((response) => response.json())
+  })
 }
 
 function sendLoginSms(phone) {
@@ -60,8 +56,13 @@ function commitLogin({ phone, smsCode }) {
 }
 
 async function qrToken() {
-  const response = await timedFetch(`https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin?client_id=${CLIENT_ID}`, { headers: { "user-agent": USER_AGENT } })
-  const json = await response.json()
+  // 需要读响应头（set-cookie），故两阶段：握手与 json 读取共用同一 controller 与预算（BUG #93）。
+  const controller = new AbortController()
+  const response = await withTimeout(
+    (pageFetch || httpFetch)(`https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin?client_id=${CLIENT_ID}`, { headers: { "user-agent": USER_AGENT }, signal: controller.signal }),
+    UPSTREAM_MS, `登录上游请求超时（${UPSTREAM_MS}ms）`, 504, controller,
+  )
+  const json = await withTimeout(response.json(), UPSTREAM_MS, `登录上游响应读取超时（${UPSTREAM_MS}ms）`, 504, controller)
   const token = json?.data?.members?.token
   if (!token) throw new Error(json?.message || "获取二维码失败")
   const jar = (response.headers.getSetCookie?.() ?? []).map((item) => item.split(";")[0]).join("; ")
@@ -77,9 +78,9 @@ async function qrToken() {
 }
 
 function qrPoll(token, jar) {
-  return timedFetch(`https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken?token=${encodeURIComponent(token)}&client_id=${CLIENT_ID}`, {
+  return timedJson(`https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken?token=${encodeURIComponent(token)}&client_id=${CLIENT_ID}`, {
     headers: { "user-agent": USER_AGENT, cookie: jar },
-  }).then((response) => response.json())
+  })
 }
 
 export function pageHtml(nonce) {
