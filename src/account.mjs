@@ -23,6 +23,9 @@ function fieldsFrom(text) {
 }
 
 function accountFromStore(storeDir) {
+  // BUG #111：完整凭据优先。原先遇到第一个 nickname+uId+utdId 就 return，
+  // 排序靠前的残缺目录会遮蔽后面真正完整的账号，让「从本机导入」误报缺少字段。
+  let partial = null
   for (const entry of readdirSync(storeDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue
     const dir = join(storeDir, entry.name)
@@ -46,9 +49,13 @@ function accountFromStore(storeDir) {
         if (need.every((key) => values[key])) break
       }
     }
-    if (values.nickname && values.uId && values.utdId) return values
+    if (values.nickname && values.uId && values.utdId) {
+      if (values.kps_wg && values.sign_wg && values.vcode) return values
+      if (!partial) partial = values
+    }
   }
-  return null
+  // 没有完整凭据时才退回残缺候选，让 readAccount 如实报「缺少字段」而不是谎报没有账号。
+  return partial
 }
 
 export function readAccount(userDataDir = localQuarkUserData()) {

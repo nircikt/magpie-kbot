@@ -7,6 +7,51 @@ import { signatureText, signRequest, uopSignatureText } from "../src/signer.mjs"
 import { KbotPlugin } from "../index.mjs"
 import { jsonCompletion, encodeUsageChunk } from "../src/protocol.mjs"
 import { startLoginPage } from "../src/login-page.mjs"
+import { readAccount } from "../src/account.mjs"
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join as pathJoin } from "node:path"
+
+// BUG-111 共用：造一个夸克账号存储夹具（多扩展目录），用完即删。
+function withAccountStore(dirs, fn) {
+  const root = mkdtempSync(pathJoin(tmpdir(), "kbot-acct-"))
+  try {
+    const store = pathJoin(root, "Default", "Local Extension Settings")
+    for (const [ext, fields] of Object.entries(dirs)) {
+      const d = pathJoin(store, ext)
+      mkdirSync(d, { recursive: true })
+      const text = Object.entries(fields).map(([k, v]) => `"${k}":"${v}"`).join(",")
+      writeFileSync(pathJoin(d, "000001.log"), `{"payload":{${text}}}`, "utf8")
+    }
+    return fn(root)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+const FULL_ACCOUNT = { nickname: "完整账号", uId: "100200300", utdId: "axT79full0000000000", kps_wg: "KPSFULL", sign_wg: "SIGNFULL", vcode: "1796000000000", service_ticket: "stafull", uid_wsg: "UIDFULL" }
+const PARTIAL_ACCOUNT = { nickname: "残缺账号", uId: "999888777", utdId: "axT79partial0000000" }
+
+test("BUG-111: 排序靠前的残缺账号目录不能遮蔽完整账号", () => {
+  withAccountStore({ extA: PARTIAL_ACCOUNT, extB: FULL_ACCOUNT }, (root) => {
+    const a = readAccount(root)
+    assert.equal(a.nickname, "完整账号", "必须选中带 wg 三元组的完整账号")
+    assert.equal(a.userId, "100200300")
+    assert.equal(a.kpsWg, "KPSFULL")
+    assert.equal(a.signWg, "SIGNFULL")
+    assert.equal(a.vcode, "1796000000000")
+  })
+})
+
+test("BUG-111: 只有残缺/没有账号时仍如实报错，不谎报成功", () => {
+  withAccountStore({ extC: PARTIAL_ACCOUNT }, (root) => {
+    assert.throws(() => readAccount(root), /缺少字段/, "真残缺必须报缺少字段")
+  })
+  withAccountStore({ extD: { other: "x" } }, (root) => {
+    assert.throws(() => readAccount(root), /没有登录账号/, "无账号必须报没有登录账号")
+  })
+  withAccountStore({ extB: FULL_ACCOUNT }, (root) => {
+    assert.equal(readAccount(root).nickname, "完整账号", "单一完整账号照常导入")
+  })
+})
 
 // BUG-110 共用：起一个不打开浏览器的本地登录页，注入桩传输，取出页面 nonce。
 async function withLoginPage(fn) {
