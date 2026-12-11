@@ -44,12 +44,12 @@ test("BUG-2: 扫码凭据无 wg 时才现算，且三字段齐全", () => {
   assert.notEqual(wg.kpsWg, "")
 })
 
-test("BUG-4: 活动状态只认实证——空响应报 captcha，绝不谎报 done", () => {
+test("BUG-4/BUG-77: 无实证时报 inactive（无签到活动），绝不谎报 done 也不误报 captcha", () => {
   const r = evaluateActivity({ current_credits: "1931", gifted_credits: "1931", next_grant_at: 1798848000000 })
-  assert.equal(r.outcome, "captcha", "无实证时契约要求的 outcome 是 captcha")
+  assert.equal(r.outcome, "inactive", "无每日签到活动时应报 inactive，captcha 专指厂商要人机验证")
   assert.equal(r.credit, 0)
-  assert.match(r.message, /手动领取/)
-  assert.match(r.message, /手动领取/)
+  assert.match(r.message, /按月自动发放/)
+  assert.equal(r.until, undefined, "inactive 不带冷却，宿主当天稍后重试")
 })
 
 test("BUG-4: 流水里有今日入账才报 done（Asia/Shanghai 自然日）", () => {
@@ -58,14 +58,18 @@ test("BUG-4: 流水里有今日入账才报 done（Asia/Shanghai 自然日）", 
     { occurredTime: "2026-12-08T09:00:00+08:00", title: "每日登录赠送", pointDelta: 100, entryType: "GRANT" },
   ] }
   assert.equal(todayClaimEvidence(data, now)?.credit, 100)
-  assert.equal(evaluateActivity(data, now).outcome, "done")
+  const done = evaluateActivity(data, now)
+  assert.equal(done.outcome, "done")
+  // until 必须是北京时间次日 00:00（UTC 16:00），不是月度发放时间
+  assert.equal(done.until % 86_400_000, 16 * 3600_000)
+  assert.notEqual(done.until, 1798848000000)
 })
 
 test("BUG-4: 昨天的入账不算今天", () => {
   const now = Date.parse("2026-12-08T12:00:00+08:00")
   const data = { transactions: [{ occurredTime: "2026-12-07T09:00:00+08:00", title: "每日登录赠送", pointDelta: 100 }] }
   assert.equal(todayClaimEvidence(data, now), null)
-  assert.equal(evaluateActivity(data, now).outcome, "captcha")
+  assert.equal(evaluateActivity(data, now).outcome, "inactive")
 })
 
 test("签名文本拼接顺序稳定（x-ai-sign 链路有向量回归）", () => {

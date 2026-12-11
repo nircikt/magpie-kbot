@@ -476,15 +476,12 @@ test("额度窗口缺 used 时省略字段，绝不填 0（0=已用尽会被路�
 test("checkin 走契约字段 outcome（写 status 会被宿主改写成 failed）", async () => {
   await withFakeUpstream(async () => {
     const plugin = await KbotPlugin()
-    // 无流水实证 → 必须是 captcha，且不能出现自定义 status 字段
+    // 无流水实证且本渠道无签到活动 → inactive（BUG #77：captcha 专指厂商要人机验证）
     const manual = await plugin.auth.checkin(async () => AUTH)
-    assert.equal(manual.outcome, "captcha", "无签到端点时如实报 captcha")
+    assert.equal(manual.outcome, "inactive", "无签到活动时如实报 inactive，不误报 captcha")
     assert.equal(manual.status, undefined, "契约里没有 status 字段")
     assert.ok(["claimed", "done", "ineligible", "inactive", "captcha", "failed"].includes(manual.outcome))
-    assert.equal(typeof manual.until, "number")
-    // until 必须是北京时间次日 00:00（签到日切，即 UTC 16:00），不是月度发放 1798848000000（2027-01-02）
-    assert.equal(manual.until % 86_400_000, 16 * 3600_000, "until 应是北京日切 UTC16:00")
-    assert.notEqual(manual.until, 1798848000000, "月度发放时间不能当签到 until")
+    assert.equal(manual.until, undefined, "inactive 不带冷却，宿主当天稍后重试")
     // 未登录
     const anonymous = await plugin.auth.checkin(async () => null)
     assert.equal(anonymous.outcome, "inactive")

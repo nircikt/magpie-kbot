@@ -1,0 +1,1 @@
+"use strict";(self.webpackChunk_ali_quark_web=self.webpackChunk_ali_quark_web||[]).push([["6388"],{78223:function(n,t,e){e.r(t),e.d(t,{default:function(){return i}});let i='(function(){"use strict";class n{async getMainContent(){return{contentTitle:"",mainContent:""}}}window.__instanceOfMainContentX__||(window.__instanceOfMainContentX__=new n)})();\n'}}]);

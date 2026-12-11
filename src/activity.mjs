@@ -3,9 +3,11 @@ import { readCreditActivity } from "./harness.mjs"
 /**
  * 积分活动（签到 / 每日领取）
  *
- * 设计铁律（KNOWN_ISSUES 陷阱 #96）：
+ * 设计铁律（KNOWN_ISSUES 陷阱 #96 / BUG #77）：
  *  - 只有服务端流水的实证才能报 outcome="done"，绝不读静态规则/额度上限就谎报"已发放"。
- *  - 当前渠道没有公开的自动签到端点；因此默认返回 "captcha" 引导用户去官网手动领取。
+ *  - 当前渠道没有每日签到活动/领取端点：报 "inactive"（宿主显示「当前没有签到活动」）。
+ *    绝不报 "captcha"——契约里 captcha 专指「厂商要求人机验证」，宿主会显示
+ *    「需要验证码：请在它自己的 App 里签到」，对本渠道是误导（BUG #77）。
  *  - 若上游某天暴露了明确的"今日已领"字段或流水，本模块会优先采信，自动升级为 done。
  *
  * 契约 §P1.2 ⑥ 返回形状：{outcome, credit, message, until?, evidence?}。
@@ -118,13 +120,14 @@ export function evaluateActivity(data, now = Date.now()) {
       until: nextBeijingMidnight(now),
     })
   }
-  // 本渠道没有公开签到端点、响应里也没有"今日已领"字段：如实报 captcha（需人工去官网领），
-  // 不把「活动存在」谎报成「已发放」。until 用北京日切，不是月度发放时间。
+  // 本渠道没有每日签到活动/领取端点、响应里也没有"今日已领"字段：如实报 inactive
+  // （宿主显示「当前没有签到活动 · magpie 稍后再试」），不把「活动存在」谎报成「已发放」，
+  // 也不误报 captcha（那会让宿主显示「需要验证码，请在它自己的 App 里签到」，BUG #77）。
+  // 不带 until：让宿主当天稍后重试，一旦流水出现今日入账立即升级 done。
   const nextText = nextGrantAt ? new Date(nextGrantAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "见官网"
-  return verdict("captcha", {
+  return verdict("inactive", {
     credit: 0,
-    message: `本通道无自动签到接口，未检测到今日入账。当前积分 ${credit}，月度积分下次发放 ${nextText}；请到官网手动领取。`,
-    until: nextBeijingMidnight(now),
+    message: `本渠道暂无每日签到活动：积分按月自动发放（下次 ${nextText}），当前积分 ${credit}。官网如出现可领活动请手动领取。`,
   })
 }
 
