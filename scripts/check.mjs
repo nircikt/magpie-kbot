@@ -156,6 +156,9 @@ expect(/return errorResponse\(`请求无法构造：\$\{error\?\.message \|\| er
 expect(/const epochMs = \(v\) =>/.test(indexSrc) && /n < 1e11 \? n \* 1000 : n/.test(indexSrc), "epochMs 秒级归一助手", "BUG #119 回退：重置时间显示 1970")
 expect(/const resetAt = epochMs\(window\.reset_at\)/.test(indexSrc), "三窗口 reset_at 走 epochMs", "BUG #119 回退")
 expect(/const grantAt = epochMs\(data\?\.next_grant_at\)/.test(indexSrc), "总额回退 next_grant_at 走 epochMs", "BUG #119 回退")
+// BUG #120：usageCache 必须在成功路径写入，否则 catch 恢复永远是空。
+expect(/usageCache\.set\(uKey,/.test(indexSrc), "usage 成功路径写入 usageCache", "BUG #120 回退：非鉴权失败时卡片额度被清空")
+expect(/const cached = usageCache\.get\(key\)/.test(indexSrc), "usage catch 从 usageCache 读取", "BUG #120 回退")
 // BUG #117：登录页请求体按 Buffer 收齐再解码；非对象 payload 归一为 {}，不泄漏裸 TypeError。
 expect(loginSrc.includes("Buffer.concat(chunks).toString(\"utf8\")"), "登录页请求体整体解码", "BUG #117 回退：跨分块 UTF-8 被截断")
 expect(!/body \+= chunk/.test(loginSrc), "登录页不再逐块拼字符串", "BUG #117 回退")

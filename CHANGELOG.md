@@ -1,5 +1,20 @@
 # 更新记录
 
+## 1.2.41
+
+第四十二轮 fresh-eyes 自检：发现并修复 usage 缓存只读不写的 1 项真 bug（#120）。
+
+- **#120 `usageCache` 只初始化、只读，从未写入 → 非鉴权失败时卡片额度被清空**：`index.mjs` 第 276 行 `const usageCache = globalThis[Symbol.for("magpie.kbot.usage")] ??= new Map()` 初始化了进程级缓存，但整个代码库里没有任何 `usageCache.set(...)` 调用。`usage` 的 catch 分支（处理网络抖动/上游 5xx 等非鉴权失败）试图从该缓存恢复上次的 `balance`/`windows`/`plan`，实测永远读到 `undefined` → 返回 `windows: []` → 卡片额度显示被清空。
+- 对比 `modelsCache`：有完整的 `get`（L280）+ `set`（L295/L304），工作正常。`usageCache` 只有 `get`，是遗漏。
+- 修复前探针（桩传输，首次成功 → 第二次模拟 500）：
+  - 首次：`balance=500 windows=1` ✓
+  - 第二次(500)：`balance=undefined windows=0 signIn=kept` ✗（windows 被清空）
+- 修复：在 `usage` 成功路径末尾加 `usageCache.set(uKey, { balance, windows, plan, at: Date.now() })`，与 `modelsCache` 同模式。catch 里改用 `usageCache.get(key)`（去掉多余的 `globalThis[Symbol.for(...)]` 二次查找）。
+- 修复后探针：第二次(500) → `balance=500 windows=1 signIn=kept ttl=5000` ✓，卡片保留上次成功的额度信息。
+- 顺带复核：`refresh` 路径（无 userDataDir 返回 undefined）、loader 未登录 401、chat 流式/非流式 abort→499、`filterMessages`/`buildChatBody` 已在多轮验证。
+- 回归测试 109→110，静态守卫 106→108。
+- `node --test` 110/110、`check.mjs` 108/0、FFFD 扫描 0。
+
 ## 1.2.40
 
 第四十一轮 fresh-eyes 自检：发现并修复额度重置时间单位不归一的 1 项真 bug（#119）。
