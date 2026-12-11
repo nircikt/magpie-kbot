@@ -350,6 +350,21 @@ test("未声明 stream 时按 OpenAI 语义走非流式 JSON", async () => {
   })
 })
 
+test("BUG-91: getAuth 抛错时 loader 给 401、usage 给契约对象，不向宿主抛异常", async () => {
+  const plugin = await KbotPlugin()
+  const boom = async () => { throw new Error("account store unavailable") }
+  const usage = await plugin.auth.usage(boom)
+  assert.equal(usage.signIn, "kept")
+  assert.ok(Array.isArray(usage.windows))
+  assert.match(usage.error, /账号读取失败/)
+  const loader = await plugin.auth.loader(boom)
+  const res = await loader.fetch(request({ model: "m", messages: [{ role: "user", content: "hi" }] }))
+  assert.equal(res.status, 401)
+  assert.equal(res.headers.get("x-magpie-sign-in"), "expired")
+  const checkin = await plugin.auth.checkin(boom)
+  assert.equal(checkin.outcome, "inactive")
+})
+
 test("BUG-89: 额度缓存进程级共享——双实例并发 usage 只打一次上游", async () => {
   let calls = 0
   const countingFetch = async (input) => {
@@ -844,7 +859,7 @@ test("登录页脚本：二维码过期不叠加轮询、网络异常按钮可�
     vm.runInContext(scripts[1], context)
     await new Promise((r) => setTimeout(r, 80))
     assert.equal(intervals.size, 1, "初始只应有一个轮询定时器")
-    // 手动触发一次轮询：tok1 过期 → loadQr 重载 → ���时器必须仍是单例
+    // 手动触发一次轮询：tok1 过期 → loadQr 重载 → 定时器必须仍是单例
     await [...intervals.values()][0]()
     await new Promise((r) => setTimeout(r, 80))
     assert.equal(intervals.size, 1, "过期重载不得叠加轮询定时器")

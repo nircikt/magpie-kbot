@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.2.15
+
+第十六轮全面自检：1 项确认 bug（getAuth 抛错时 loader/usage 向宿主抛异常），先复现后修复；协议层、请求体参数映射、流式取消/断连路径复审无新缺陷；顺手修复 4 处注释乱码字符。
+
+- **getAuth 抛错未守卫（BUG #91）**：宿主账号库读取抛错时，loader 与 usage 直接向外抛异常（探针：`account store unavailable`），而 checkin/action 早已守卫。现 loader 按未登录给真实 401 + signIn=expired；usage 按契约返回 `{error:"账号读取失败，请稍后重试", windows:[], signIn:"kept", actions}`（账号本身未坏，不标 expired）。
+- 复审确认无缺陷：max_tokens/max_completion_tokens 双字段映射、tools/tool_choice/parallel_tool_calls 透传、enable_thinking 显式关闭信号、ReadableStream.cancel → abort 上游、push 的 closed 守卫、modelsFor 失败兜底带 fellBack 标记。
+- 测试 78→79，check 51/0。
+
 ## 1.2.14
 
 第十五轮全面自检：1 项确认 bug（SSE EOF 残留 buffer 丢末帧），先复现后修复；UTF-8 跨 chunk 切分实测正常。

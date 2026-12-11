@@ -339,7 +339,7 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady, f
         return
       }
       if (request.method === "POST") {
-        // 来源三重校验已在 /api/* 入口执��（BUG #83）；POST 再加一次性 nonce：
+        // 来源三重校验已在 /api/* 入口执行（BUG #83）；POST 再加一次性 nonce：
         // 页面脚本内的常量，跨源页面读不到本页 HTML，拿不到 nonce 就 POST 不进来。
         if (request.headers["x-page-nonce"] !== nonce) {
           reply(response, { message: "来源未授权" }, 403)

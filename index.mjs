@@ -253,7 +253,7 @@ export async function KbotPlugin(_input, options) {
   const usageInflight = sharedUsage.inflight
   const USAGE_TTL = 60_000
   const USAGE_FAIL_TTL = 5_000
-  // 卡片按���（契约：usage.actions 声明 + auth.action 执行；magpie.cardActions=true 才显示）。
+  // 卡片按钮（契约：usage.actions 声明 + auth.action 执行；magpie.cardActions=true 才显示）。
   const CARD_ACTIONS = [{
     id: "claim-gift",
     label: "领取会员赠送",
@@ -365,7 +365,9 @@ export async function KbotPlugin(_input, options) {
       },
 
       async loader(getAuth) {
-        const auth = await getAuth()
+        // BUG #91：宿主取账号抛错不能让 loader 直接崩——按未登录给真实 401（checkin/action 早已守卫）。
+        let auth = null
+        try { auth = await getAuth() } catch { auth = null }
         const credential = credentialOf(auth, fetchImpl)
         if (!credential) {
           // 未登录必须给真实 401，而不是空 loader 让宿主把请求发到上游 404。
@@ -511,7 +513,7 @@ export async function KbotPlugin(_input, options) {
               })
             }
 
-            // 宿主/客户端断开后（cancel）不能再 enqueue/close，否则抛 ERR_INVALID_STATE ��成未捕获异常。
+            // 宿主/客户端断开后（cancel）不能再 enqueue/close，否则抛 ERR_INVALID_STATE 变成未捕获异常。
             let closed = false
             const stream = new ReadableStream({
               async start(controller) {
@@ -557,7 +559,11 @@ export async function KbotPlugin(_input, options) {
       },
 
       async usage(getAuth, _provider, { signal } = {}) {
-        const auth = await getAuth()
+        // BUG #91：getAuth 抛错按契约返回对象（error/windows/signIn），不把异常抛给宿主卡片。
+        let auth
+        try { auth = await getAuth() } catch {
+          return { error: "账号读取失败，请稍后重试", windows: [], signIn: "kept", actions: CARD_ACTIONS }
+        }
         const credential = credentialOf(auth, fetchImpl)
         if (!credential) return { error: "未登录", windows: [], signIn: "expired" }
         // 额度读取按账号身份缓存：成功 60s、失败 5s（契约 §P4.3），并合并并发请求。
