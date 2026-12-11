@@ -117,6 +117,12 @@ expect(/export function resolveFinishReason/.test(protocolSrc), "resolveFinishRe
 expect(/finish_reason: resolveFinishReason\(finishReason, Boolean\(toolCalls\?\.length\)\)/.test(protocolSrc), "非流式走统一规则", "BUG #113 回退")
 expect(/finishReason: resolveFinishReason\(finishReason, Boolean\(toolCalls\?\.length\)\)/.test(indexSrc), "流式走统一规则", "BUG #113 回退：两条路径不一致")
 expect(!/toolCalls\?\.length \? "tool_calls" : \(finishReason \|\| "stop"\)/.test(protocolSrc), "不再无条件用 tool_calls 覆盖上游原因", "BUG #113 回退")
+// BUG #114：厂商字段走 toNum，null/空串是未知不是 0（否则伪造已耗尽窗口 / balance:0 / resetsAt:0）。
+expect(/const toNum = \(v\) => \(v == null \|\| v === "" \? undefined : Number\(v\)\)/.test(indexSrc), "模块级 toNum 存在", "BUG #114 回退：null 被当 0")
+expect(/const balance = toNum\(data\?\.current_credits\)/.test(indexSrc), "balance 走 toNum", "BUG #114 回退：伪造 balance:0")
+expect(/const total = toNum\(data\?\.monthly_credits\)/.test(indexSrc) && /const remaining = toNum\(data\?\.current_credits\)/.test(indexSrc), "回退分支走 toNum", "BUG #114 回退：伪造 used:100 窗口")
+expect(/const grantAt = toNum\(data\?\.next_grant_at\)/.test(indexSrc), "next_grant_at 走 toNum", "BUG #114 回退：resetsAt:0（1970）")
+expect(!/Number\(data\?\.current_credits\)/.test(indexSrc) && !/Number\(data\?\.monthly_credits\)/.test(indexSrc), "不再裸 Number 读厂商额度字段", "BUG #114 回退")
 // BUG #93/#95：meta/错误体读取必须全部纳入 withTimeout（headers 后 body stall 不得挂死）。
 expect((harnessSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 5, "harness 全部 response.text() 有超时兜底（≥5 处）", "BUG #93/#95 回退：body stall 会挂死")
 expect((uopSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 1, "uop response.text() 有超时兜底", "BUG #93 回退")

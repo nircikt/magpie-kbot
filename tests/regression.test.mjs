@@ -53,6 +53,47 @@ test("BUG-111: 只有残缺/没有账号时仍如实报错，不谎报成功", (
   })
 })
 
+// BUG-114：厂商没报的字段是「未知」，裸 Number(null/"")=0 会伪造已耗尽窗口、balance:0、resetsAt:0。
+test("BUG-114: current_credits/next_grant_at 为 null 或空串时不得伪造 0", async () => {
+  let payload = {}
+  const stub = async (url) => {
+    if (String(url).includes("/right/credit/usage")) {
+      return new Response(JSON.stringify({ code: 0, data: payload }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  const plugin = await KbotPlugin({}, { fetch: stub })
+  let n = 0
+  const ask = async (data) => {
+    payload = data
+    n += 1
+    const auth = { key: JSON.stringify({ utdId: `axT79n${String(n).padStart(16, "0")}`, userId: String(2000 + n), nickname: "n", kpsWg: "K", signWg: "S", vcode: "1" }) }
+    return plugin.auth.usage(async () => auth)
+  }
+
+  for (const [label, data] of [
+    ["缺失", { monthly_credits: 540 }],
+    ["null", { monthly_credits: 540, current_credits: null }],
+    ["空串", { monthly_credits: 540, current_credits: "" }],
+  ]) {
+    const r = await ask(data)
+    assert.equal(r.balance, undefined, `${label} 不得报 balance:0（0=已耗尽）`)
+    assert.deepEqual(r.windows, [], `${label} 不得伪造 used:100 的窗口`)
+  }
+
+  const reset = await ask({ monthly_credits: 540, current_credits: 100, next_grant_at: null })
+  assert.equal(reset.windows[0].resetsAt, undefined, "next_grant_at 为 null 不得报 resetsAt:0（1970）")
+  assert.equal(reset.windows[0].used, 81.48, "真实数值仍原样上报")
+
+  const ok = await ask({ monthly_credits: 540, current_credits: 100 })
+  assert.equal(ok.balance, 100)
+  assert.equal(ok.windows[0].display, "剩余 100 / 540")
+
+  const win = await ask({ five_hours: { limit: 540, remaining: 539.68, reset_at: 1765500000 }, current_credits: 100 })
+  assert.equal(win.windows[0].used, undefined, "厂商没报 used 就省略，绝不填 0")
+  assert.equal(win.windows[0].resetsAt, 1765500000)
+})
+
 // BUG-113：上游真实 finish_reason 不得被 tool_calls 推断覆盖（截断的工具调用会被当完整结果执行）。
 test("BUG-113: 有 tool_calls 时上游 length/content_filter 必须保留，stop/缺失才推断 tool_calls", () => {
   const tc = [{ id: "t1", type: "function", function: { name: "read_file", arguments: '{"path":"/a/b' } }]

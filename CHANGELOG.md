@@ -1,5 +1,16 @@
 # 更新记录
 
+## 1.2.35
+
+第三十六轮 fresh-eyes 自检：发现并修复 1 项额度未知被伪造成已耗尽的缺口（#114）。
+
+- **#114 厂商没报的额度字段被裸 `Number()` 变成 0**：`quotaWindows` 回退分支的 `monthly_credits`/`current_credits`/`next_grant_at` 与 `usage()` 的 `balance` 都用裸 `Number()`，而 `Number(null)`、`Number("")` 都是 **0**。探针实证：`{monthly_credits:540, current_credits:null}` → **`balance:0` + 伪造窗口 `used:100 / amount:540 / display:"剩余 0 / 540"`**（谎报额度已用尽）；`current_credits:""` 同样；`next_grant_at:null` → **`resetsAt:0`（1970-01-01）**。这与两处紧邻注释自己声明的「厂商没报就省略，绝不填 0」以及契约 §P4.3 直接矛盾——`quotaWindows` 窗口分支早已有 `toNum` 守卫，回退分支和 balance 漏用。
+- 修复：把 `toNum`（null/空串 → undefined）提升为模块级，回退分支三个字段与 `balance` 全部改走它；未知就省略，真实数值仍原样上报。
+- 修复后探针：null/空串/缺失 → **balance 省略、windows 为空**；`next_grant_at:null` → **resetsAt 省略**；对照组 `current_credits:100` → `balance:100 / used:81.48 / 剩余 100 / 540` 不变；窗口分支 `used` 未知仍省略、`reset_at` 原样透传。
+- 顺带核查同类裸 `Number()` 兄弟点：`normalizeUsage` 的 token（缺失记 0 是 OpenAI 惯例）、`json.code`（只把明确失败码当失败）、`claimMemberGift` 的 `days`（已有 `>0` 守卫）、登录页 `status`（0 不等于成功码）均无缺口；`refresh`/`authorize` 也复核过——`readAccount` 自身在缺 kps/sign/vcode 时抛错，`refresh` 的 catch 返回 undefined 保留现有 key，不会把好凭据降级成残缺。
+- 回归测试 103→104，静态守卫 89→94。
+- `node --test` 104/104、`check.mjs` 94/0、FFFD 扫描 0。
+
 ## 1.2.34
 
 第三十五轮 fresh-eyes 自检：发现并修复 1 项工具调用截断被掩盖的缺口（#113）。

@@ -150,10 +150,13 @@ function insufficientMessage(message) {
   return `账号余额不足（积分/额度已耗尽）：${message}`
 }
 
+// BUG #114：厂商字段一律走 toNum——null/空串是「没报」，不是 0。
+// 裸 Number(null)=0 会伪造出「额度已用尽 100%／剩余 0」窗口、balance:0 和 resetsAt:0（1970），
+// 契约 §P4.3 明令未知就省略（0 会被宿主当已耗尽）。quotaWindows 回退分支与 usage 的 balance 共用这一条。
+const toNum = (v) => (v == null || v === "" ? undefined : Number(v))
+
 function quotaWindows(data) {
   const windows = []
-  // null/空串/undefined 一律视为「厂商没报」，不能 Number(null)=0 混进 used/resetsAt（契约 §P4.3）。
-  const toNum = (v) => (v == null || v === "" ? undefined : Number(v))
   // 三个窗口上游都给了 used/remaining/limit/reset_at（实测），原样上报，不要自己重算：
   // used 是厂商权威值，remaining_percentage 只有两位小数，反算会失真。
   for (const [key, label] of [["five_hours", "5 小时"], ["week", "7 天"], ["month", "月"]]) {
@@ -182,10 +185,11 @@ function quotaWindows(data) {
   }
   // 没有窗口数据时才退回总额推算，仍遵守「不填 0」铁律。
   if (!windows.length) {
-    const total = Number(data?.monthly_credits)
-    const remaining = Number(data?.current_credits)
+    const total = toNum(data?.monthly_credits)
+    const remaining = toNum(data?.current_credits)
     if (Number.isFinite(total) && total > 0 && Number.isFinite(remaining)) {
       const used = Math.max(0, total - remaining)
+      const grantAt = toNum(data?.next_grant_at)
       windows.push({
         name: "额度",
         amount: used,
@@ -193,7 +197,7 @@ function quotaWindows(data) {
         used: Math.round((used / total) * 10000) / 100,
         unit: "额度",
         display: `剩余 ${remaining} / ${total.toLocaleString("zh-CN")}`,
-        ...(Number.isFinite(Number(data?.next_grant_at)) ? { resetsAt: Number(data.next_grant_at) } : {}),
+        ...(Number.isFinite(grantAt) ? { resetsAt: grantAt } : {}),
       })
     }
   }
@@ -611,7 +615,7 @@ export async function KbotPlugin(_input, options) {
             const data = await readUsage(credential, { signal })
             // BUG #106（契约 §3.2 usage 字段全集）：user/balance 是卡片扩展字段——
             // 昵称与当前积分原样上报，厂商没报就省略（绝不填 0，0 会被当已耗尽）。
-            const balance = Number(data?.current_credits)
+            const balance = toNum(data?.current_credits)
             const value = {
               windows: quotaWindows(data), plan: planFromUsage(data), actions: CARD_ACTIONS,
               ...(credential.nickname ? { user: credential.nickname } : {}),
