@@ -53,6 +53,23 @@ test("BUG-111: 只有残缺/没有账号时仍如实报错，不谎报成功", (
   })
 })
 
+// BUG-116：JSON null/字符串/数字/布尔/数组都能解析成功，body.model 会崩；必须在边界 400。
+test("BUG-116: 非对象请求体必须 400 且零 chat 上游，不得抛 TypeError 崩 loader", async () => {
+  const { call } = await withStubLoader()
+  for (const [label, body] of [["null", null], ["字符串", "hello"], ["数字", 123], ["数组", []], ["布尔", true]]) {
+    const r = await call(body)
+    assert.equal(r.status, 400, `${label} 必须 400`)
+    assert.equal(r.calls, 0, `${label} 不得打 chat 上游`)
+    assert.equal(r.error, "请求体必须是 JSON 对象", `${label} 文案`)
+  }
+  const empty = await call({})
+  assert.equal(empty.status, 400)
+  assert.equal(empty.error, "缺少 model 字段")
+  const ok = await call({ model: "m1", messages: [{ role: "user", content: "hi" }] })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.calls, 1)
+})
+
 // BUG-115：领取单飞 Map 必须进程级共享——宿主加载两份模块副本，模块级 Map 会让跨副本并发重复 POST。
 test("BUG-115: 两份模块副本并发领取同一账号只打一次上游 POST", async () => {
   const a = await import("../src/activity.mjs?copy=a")

@@ -145,6 +145,8 @@ expect(activitySrc.includes("!shared?.cancelled"), "claim 共享路径检测取�
 // BUG #115（battle-tested P2）：领取单飞 Map 必须挂 globalThis，两份模块副本才共享。
 expect(/const claimInflight = globalThis\[Symbol\.for\("magpie\.kbot\.claim"\)\] \?\?= new Map\(\)/.test(activitySrc), "claim 单飞挂 globalThis", "BUG #115 回退：跨副本重复 POST")
 expect(!/^const claimInflight = new Map\(\)/m.test(activitySrc), "claim 单飞不再是模块级 Map", "BUG #115 回退")
+// BUG #116：请求体非对象（null/字符串/数字/布尔/数组）必须在边界 400，不让 body.model 崩 loader。
+expect(/if \(!body \|\| typeof body !== "object" \|\| Array\.isArray\(body\)\) return errorResponse\("请求体必须是 JSON 对象", 400\)/.test(indexSrc), "loader 请求体形状守卫", "BUG #116 回退：null body 抛 TypeError")
 // BUG #103：insufficient 不得裸匹配（权限/存储不足会误标余额耗尽）。
 expect(!/insufficient\|/.test(harnessSrc), "INSUFFICIENT_RE 无裸 insufficient 分支", "BUG #103 回退：权限不足被当额度不足")
 // BUG #104：429 额度耗尽必须补网关 failCredit 命中词（否则指数重试放大 30–50s）。

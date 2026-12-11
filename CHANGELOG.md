@@ -1,5 +1,16 @@
 # 更新记录
 
+## 1.2.37
+
+第三十八轮 fresh-eyes 自检：发现并修复 1 项请求体形状守卫缺口（#116）。
+
+- **#116 请求体是 JSON `null` 时 loader 抛 TypeError**：`loader.fetch` 解析请求体后直接读 `body.model`，而 `null`/字符串/数字/布尔/数组都能被 `request.json()` 成功解析。探针实证（桩传输，原始请求体）：**`null` → `THREW TypeError: Cannot read properties of null (reading 'model')`**，异常直接抛出 loader 交给宿主；其余非对象形态虽不崩但文案是误导的「缺少 model 字段」。这是 #70（JSON "null" 解析成功但取属性会崩）的同类缺口——`activity.mjs` 早已用可选链守卫，loader 漏了。
+- 修复：解析后加形状守卫 `if (!body || typeof body !== "object" || Array.isArray(body)) return errorResponse("请求体必须是 JSON 对象", 400)`，畸形体在边界就 400、零 chat 上游调用。
+- 修复后探针：`null`/字符串/数字/数组/布尔 → **400「请求体必须是 JSON 对象」upstream=0**；`{}` → 400「缺少 model 字段」（语义正确保留）；正常请求 → **200 upstream=1** 不变。
+- 顺带核查：`modelRows`/`modelMap` 的输入全部来自 `listModels` 的过滤结果（`!item.model` 已滤掉非对象行）或冻结兜底目录，`modelsFor` 的 try/catch 兜住上游畸形目录，无同类崩溃路径；`/models` 与 `/chat/completions` 路由正则、未知模型 404 model_not_found（#87）复核无缺口。
+- 回归测试 105→106，静态守卫 96→97。
+- `node --test` 106/106、`check.mjs` 97/0、FFFD 扫描 0。
+
 ## 1.2.36
 
 第三十七轮 fresh-eyes 自检：发现并修复 1 项领取单飞跨模块副本失效的缺口（#115）。

@@ -418,6 +418,10 @@ export async function KbotPlugin(_input, options) {
             }
             let body
             try { body = await request.json() } catch { return errorResponse("请求体不是 JSON", 400) }
+            // BUG #116：JSON null/字符串/数字/布尔/数组都能解析成功，但随后 body.model 会崩
+            // （null 取属性 TypeError，#70 同类；activity.mjs 早已守卫，loader 漏了）。
+            // 畸形请求体在边界就给 400，零 chat 上游调用，不把 TypeError 抛给宿主。
+            if (!body || typeof body !== "object" || Array.isArray(body)) return errorResponse("请求体必须是 JSON 对象", 400)
             const models = await modelsFor(credential)
             // BUG #87：未知模型必须 404 model_not_found，绝不静默替换成目录第一个模型——
             // 拼错模型名的用户会拿到另一个模型的回答且毫无提示。
