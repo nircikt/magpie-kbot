@@ -214,6 +214,16 @@ test("插件导出 checkin 活动钩子", async () => {
   assert.equal(r.outcome, "inactive")
 })
 
+test("BUG-94: next_grant_at 秒级 epoch 归一到毫秒，发放日期不再显示 1970", () => {
+  const sec = 1767312000 // 2026-01-02 00:00 UTC
+  const r = evaluateActivity({ next_grant_at: sec }, Date.now(), null)
+  assert.equal(r.outcome, "inactive")
+  assert.ok(!r.message.includes("1970"), `秒级 epoch 被当毫秒：${r.message}`)
+  assert.ok(r.message.includes("2026/1/2"), `应显示真实发放日期：${r.message}`)
+  const ms = evaluateActivity({ next_grant_at: sec * 1000 }, Date.now(), null)
+  assert.ok(ms.message.includes("2026/1/2"), "毫秒级输入行为不变")
+})
+
 test("BUG-93: headers 200 后 body 永久 stall，四路 meta 读取按 META_MS 超时 504 而非挂死", async (t) => {
   // 用 mock timers 快进 20s，避免真等；stall 流永不 close，修复前 text() 永久挂起。
   t.mock.timers.enable({ apis: ["setTimeout"] })

@@ -147,7 +147,10 @@ export function evaluateActivity(data, now = Date.now(), bill = null) {
   // （宿主显示「当前没有签到活动 · magpie 稍后再试」），不把「活动存在」谎报成「已发放」，
   // 也不误报 captcha（那会让宿主显示「需要验证码，请在它自己的 App 里签到」，BUG #77）。
   // 不带 until：让宿主当天稍后重试，一旦流水出现今日入账立即升级 done。
-  const nextText = nextGrantAt ? new Date(nextGrantAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "见官网"
+  // BUG #94：厂商 epoch 可能是秒（契约 §P4.3 的 <1e11 判定，todayClaimEvidence 也已兼容秒）；
+  // 直接 new Date(秒) 会把下次发放日期显示成 1970。归一到毫秒再格式化。
+  const grantMs = nextGrantAt > 0 && nextGrantAt < 1e11 ? nextGrantAt * 1000 : nextGrantAt
+  const nextText = grantMs ? new Date(grantMs).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "见官网"
   return verdict("inactive", {
     credit: 0,
     message: `本渠道暂无每日签到活动：积分按月自动发放（下次 ${nextText}），当前积分 ${credit}。官网如出现可领活动请手动领取。`,

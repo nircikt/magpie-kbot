@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.2.18
+
+第十九轮全面自检：1 项确认 bug（签到文案把秒级 epoch 当毫秒，发放日期显示 1970），先复现后修复；额度窗口数学与活动判定全段复审无新缺陷。
+
+- **秒级 epoch 误判（BUG #94）**：`evaluateActivity` 的下次发放日期直接 `new Date(next_grant_at)`；厂商若按契约 §P4.3 的秒级形态（<1e11）上报，文案显示「下次 1970/1/21」。现归一到毫秒再格式化（与 `todayClaimEvidence` 既有的秒/毫秒兼容一致）。探针：秒级输入 1970→2026/1/2；毫秒级与 live（实测厂商当前发毫秒）行为不变。
+- 复审确认无缺陷：quotaWindows 的 toNum null 安全与 limit>0 守卫、todayClaimEvidence 布尔陷阱/日切/排除词、claimGiftStatus 并发合流与如实状态文案。
+- 测试 81→82，check 51/0。
+
 ## 1.2.17
 
 第十八轮全面自检：1 类确认 bug（meta 接口 body 读取无超时，headers 后 stall 永久挂死），覆盖 6 处调用点，先复现后修复；传输/签名/登录装配段复审无新缺陷。
