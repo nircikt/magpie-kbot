@@ -163,6 +163,8 @@ export function parseErrorPayload(text) {
     if (json.errorCode || json.errorMsg) message = json.errorMsg || `上游错误 ${json.errorCode}`
     else if (json.msg && json.success === false) message = json.msg
     else if (json.error?.message) message = json.error.message
+    // BUG #86：上游 401 常见错误体只有 {"message":"NEED_LOGIN"}，原先漏读导致 signIn 丢失。
+    else if (json.message) message = json.message
     if (!message) return null
     const error = new Error(isAuthFailure(message) ? `${message}；请在插件里重新登录` : message)
     if (isAuthFailure(`${json.errorCode || ""} ${message}`)) {
@@ -193,10 +195,30 @@ export async function listModels(account) {
   )
   const text = await response.text()
   let json
-  try { json = JSON.parse(text) } catch { throw new Error(`模型目录响应无法解析：${text.slice(0, 120)}`) }
+  try { json = JSON.parse(text) } catch {
+    // BUG #86：非 JSON 的 HTTP 错误体（如 401 denied）必须在解析失败处就带状态码，
+    // 否则会在到达下方错误分支前丢成裸 Error，宿主看到 502 且不提示重登。
+    if (!response.ok) {
+      throw Object.assign(new Error(`模型目录读取失败 HTTP ${response.status}：${text.slice(0, 120)}`), {
+        status: response.status,
+        ...(response.status === 401 ? { signIn: "expired" } : {}),
+      })
+    }
+    throw new Error(`模型目录响应无法解析：${text.slice(0, 120)}`)
+  }
   if (!response.ok || json.success === false || json.errorCode) {
     const err = parseErrorPayload(text)
-    throw err || new Error(json.errorMsg || json.message || `模型目录读取失败 HTTP ${response.status}`)
+    if (err) {
+      err.status = err.status || response.status
+      if (err.status === 401) err.signIn = "expired"
+      throw err
+    }
+    // BUG #86：非 JSON / 无识别字段的错误体也必须带真实状态码，401 标 expired，
+    // 否则宿主收到 502 且不提示重新登录。
+    throw Object.assign(new Error(json.errorMsg || json.message || `模型目录读取失败 HTTP ${response.status}`), {
+      status: response.status,
+      ...(response.status === 401 ? { signIn: "expired" } : {}),
+    })
   }
   const rows = json.data?.models ?? []
   // 上游目录有重复 id（实测 qwen3.8-flash 出现两次），按模型 id 去重，保留第一条。
@@ -233,6 +255,8 @@ export async function openChatStream(account, { model, messages, extra = {}, sig
     const text = await response.text().catch(() => "")
     const err = parseErrorPayload(text) || new Error(`请求失败 HTTP ${response.status}：${text.slice(0, 200)}`)
     err.status = err.status || response.status
+    // BUG #86：401 无论错误体长什么样都是真实鉴权失败，必须显式带 signIn 供宿主提示重登。
+    if (err.status === 401) err.signIn = "expired"
     // 429 带余额不足文案时标记出来，上层据此加 Retry-After 并阻止指数重试。
     if (response.status === 429) {
       err.status = 429

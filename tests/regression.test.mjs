@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { isAuthFailure, parseErrorPayload, wgOf, listModels } from "../src/harness.mjs"
+import { isAuthFailure, parseErrorPayload, wgOf, listModels, openChatStream } from "../src/harness.mjs"
 import { evaluateActivity, todayClaimEvidence } from "../src/activity.mjs"
 import { signatureText, signRequest, uopSignatureText } from "../src/signer.mjs"
 import { KbotPlugin } from "../index.mjs"
@@ -70,6 +70,24 @@ test("BUG-4: 昨天的入账不算今天", () => {
   const data = { transactions: [{ occurredTime: "2026-12-07T09:00:00+08:00", title: "每日登录赠送", pointDelta: 100 }] }
   assert.equal(todayClaimEvidence(data, now), null)
   assert.equal(evaluateActivity(data, now).outcome, "inactive")
+})
+
+test("BUG-86: 401 非常规错误体保留 status+signIn（模型目录/chat 握手）", async () => {
+  const original = globalThis.fetch
+  const cred = { utdId: "u", userId: "1", serviceTicket: "t", kpsWg: "", signWg: "", vcode: "" }
+  for (const body of ['{"message":"NEED_LOGIN"}', "denied"]) {
+    globalThis.fetch = async () => new Response(body, { status: 401, headers: { "content-type": "application/json" } })
+    try {
+      await assert.rejects(listModels(cred), (e) => e.status === 401 && e.signIn === "expired")
+      await assert.rejects(
+        openChatStream(cred, { model: "m", messages: [{ role: "user", content: "hi" }] }),
+        (e) => e.status === 401 && e.signIn === "expired",
+      )
+    } finally {
+      globalThis.fetch = original
+    }
+  }
+  assert.match(parseErrorPayload('{"message":"NEED_LOGIN"}')?.message ?? "", /NEED_LOGIN/)
 })
 
 test("BUG-85: 布尔陷阱残留清零——bill.todayGifted:true 与流水 pointDelta:true 不编造点数", () => {

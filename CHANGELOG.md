@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.2.11
+
+第十二轮全面自检：1 项确认 bug（401 非常规错误体丢 status/signIn），先复现后修复；账号读取层、模型映射、清单头部、额度/账单解析尾部复审无新缺陷。
+
+- **401 状态与重登标记丢失（BUG #86）**：模型目录/chat 握手遇 `{"message":"NEED_LOGIN"}` 或纯文本 `denied` 的 401，原先把 HTTP 401 丢成裸 Error → 宿主收到 502 且不提示重登。现 `parseErrorPayload` 认 `message` 字段；`listModels` 在 JSON 解析失败处也保留真实状态码；所有 401 分支显式 `signIn:"expired"`。
+- 对照：4 组 401 用例修复前 status/signIn 全 undefined（chat 仅 status=401），修复后全部 `status=401 signIn=expired`；测试 73→74，check 51/0。
+
 ## 1.2.10
 
 第十一轮全面自检：1 项确认 bug（#79 同类布尔陷阱的两处残留），先复现后修复；wsg/超时原语/签名头/装配层头部复审无新缺陷。
