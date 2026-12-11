@@ -142,6 +142,40 @@ test("BUG-114: current_credits/next_grant_at 为 null 或空串时不得伪造 0
   assert.equal(win.windows[0].resetsAt, 1765500000000)
 })
 
+// BUG-121：目录里一个坏行不得连坐整份厂商目录（原先 null 项抛 TypeError → 全量退兜底）。
+test("BUG-121: 模型目录坏行只跳过该行，非数组当空目录，真实模型不得丢失", async () => {
+  const GOOD = [
+    { model: "vendor-a", name: "Vendor A", show: true },
+    { model: "vendor-b", name: "Vendor B", show: true, deepThinking: true },
+    { model: "vendor-c", name: "Vendor C", show: true },
+  ]
+  const catalog = async (models) => {
+    const stub = async (url) => {
+      if (String(url).includes("/harness/models")) {
+        return new Response(JSON.stringify({ data: { models } }), { status: 200, headers: { "content-type": "application/json" } })
+      }
+      return new Response("{}", { status: 200 })
+    }
+    const plugin = await KbotPlugin({}, { fetch: stub })
+    const utdId = `axT79c${Math.random().toString(36).slice(2, 10)}`
+    const auth = { key: JSON.stringify({ utdId, userId: "c121", nickname: "t", kpsWg: "k", signWg: "s", vcode: "v" }) }
+    const loader = await plugin.auth.loader(async () => auth)
+    const r = await loader.fetch("https://browser-agent-api.quark.cn/v1/models")
+    const list = await r.json()
+    return list.data.map((m) => m.id).filter((id) => id.startsWith("vendor-"))
+  }
+
+  assert.deepEqual(await catalog([GOOD[0], null, GOOD[1], GOOD[2]]), ["vendor-a", "vendor-b", "vendor-c"], "null 坏行只跳过该行")
+  assert.deepEqual(await catalog([GOOD[0], undefined, GOOD[1], GOOD[2]]), ["vendor-a", "vendor-b", "vendor-c"], "undefined 坏行只跳过该行")
+  assert.deepEqual(await catalog([GOOD[0], "junk", GOOD[1], GOOD[2]]), ["vendor-a", "vendor-b", "vendor-c"], "字符串坏行只跳过该行")
+  assert.deepEqual(await catalog([GOOD[0], ["arr"], GOOD[1], GOOD[2]]), ["vendor-a", "vendor-b", "vendor-c"], "数组坏行只跳过该行")
+  assert.deepEqual(await catalog([GOOD[0], { model: 42 }, GOOD[1], GOOD[2]]), ["vendor-a", "vendor-b", "vendor-c"], "非字符串 model 跳过")
+  assert.deepEqual(await catalog(GOOD), ["vendor-a", "vendor-b", "vendor-c"], "干净目录基线不变")
+  // 非数组 = 空目录 → 合法兜底（不是异常路径），真实模型数为 0 属预期。
+  assert.deepEqual(await catalog({ "0": GOOD[0] }), [], "models 非数组当空目录")
+  assert.deepEqual(await catalog("junk"), [], "models 字符串当空目录")
+})
+
 // BUG-119：resetsAt 必须是毫秒。厂商给秒时直接透传会让卡片把重置时间显示成 1970。
 test("BUG-119: reset_at/next_grant_at 秒级归一到毫秒，毫秒原样，缺失省略", async () => {
   let payload = {}

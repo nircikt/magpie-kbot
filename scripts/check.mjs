@@ -159,6 +159,10 @@ expect(/const grantAt = epochMs\(data\?\.next_grant_at\)/.test(indexSrc), "总�
 // BUG #120：额度缓存必须进程级共享（GUI 与网关两个实例），且必须有写入点。
 expect(/const sharedUsage = globalThis\[Symbol\.for\("magpie\.kbot\.usage"\)\]/.test(indexSrc), "额度缓存进程级共享", "BUG #120 回退：多实例各打一次额度接口放大限流")
 expect(/const usageCache = sharedUsage\.cache/.test(indexSrc), "usageCache 指向 sharedUsage.cache", "BUG #120 回退")
+// BUG #121：目录形状守卫——坏行只跳过该行，非数组当空目录，绝不连坐整份厂商目录。
+expect(/const rows = Array\.isArray\(rawRows\) \? rawRows : \[\]/.test(harnessSrc), "目录 rows 校验数组", "BUG #121 回退：非数组 filter 崩，整份目录退兜底")
+expect(/if \(!item \|\| typeof item !== "object" \|\| Array\.isArray\(item\)\) return false/.test(harnessSrc), "目录坏行跳过", "BUG #121 回退：null 项读属性崩，整份目录退兜底")
+expect(/typeof item\.model !== "string" \|\| !item\.model/.test(harnessSrc), "目录 model 必须非空字符串", "BUG #121 回退")
 // BUG #117：登录页请求体按 Buffer 收齐再解码；非对象 payload 归一为 {}，不泄漏裸 TypeError。
 expect(loginSrc.includes("Buffer.concat(chunks).toString(\"utf8\")"), "登录页请求体整体解码", "BUG #117 回退：跨分块 UTF-8 被截断")
 expect(!/body \+= chunk/.test(loginSrc), "登录页不再逐块拼字符串", "BUG #117 回退")

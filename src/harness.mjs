@@ -260,11 +260,17 @@ export async function listModels(account) {
       ...(response.status === 401 ? { signIn: "expired" } : {}),
     })
   }
-  const rows = json.data?.models ?? []
+  // BUG #121：目录形状必须守卫。原先 rows 未校验数组、filter 里直接读 item.show：
+  // 厂商目录混入一个 null 项就抛 TypeError，被 modelsFor 的 catch 吞掉后整份真实目录被丢弃，
+  // 静默换成硬编码兜底列表（实测 vendorRows 3→0）——用户能选的模型凭空消失/多出上游没有的。
+  // 坏行只该跳过这一行，非数组只该当作空目录，绝不能连坐整份目录。
+  const rawRows = json.data?.models
+  const rows = Array.isArray(rawRows) ? rawRows : []
   // 上游目录有重复 id（实测 qwen3.8-flash 出现两次），按模型 id 去重，保留第一条。
   const seen = new Set()
   return rows.filter((item) => {
-    if (item.show === false || !item.model || seen.has(item.model)) return false
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false
+    if (item.show === false || typeof item.model !== "string" || !item.model || seen.has(item.model)) return false
     seen.add(item.model)
     return true
   })

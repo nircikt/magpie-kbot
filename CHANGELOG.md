@@ -1,20 +1,29 @@
 # 更新记录
 
+## 1.2.42
+
+第四十三轮自检：修复模型目录形状未守卫的 1 项真 bug（#121），并**更正 1.2.41 的失实记录**。
+
+- **#121 厂商目录混入一个坏行 → 整份真实目录被丢弃**：`listModels` 原先 `const rows = json.data?.models ?? []` 不校验数组，`rows.filter` 里直接读 `item.show`。目录里只要有一个 `null`/`undefined` 项就抛 TypeError，被 `modelsFor` 的 catch 吞掉后**整份厂商目录被丢弃**，静默换成硬编码兜底列表。
+- 修复前探针（桩传输，厂商目录 3 个真实模型）：
+  - `A-null-item`（3 好行 + 1 个 null）→ `total=7 vendorRows=0`：**3 个真实模型全部消失**，换成 7 个硬编码模型
+  - `C-models-object` / `D-models-string`（`models` 非数组）→ `rows.filter is not a function` → 同样 `vendorRows=0`
+  - `B-string-item`（混入字符串）→ 正常（字符串取属性不崩，被 `!item.model` 滤掉）
+  - `E-clean-baseline` → `total=3 vendorRows=3` 正常
+- 危害：用户能选的模型凭空消失，同时出现上游并不提供的兜底模型（选中即上游报错），且全程无提示。
+- 修复：`rows` 先 `Array.isArray` 校验（非数组当空目录，走合法兜底而非崩溃）；filter 里先 `!item || typeof item !== "object" || Array.isArray(item)` 跳过坏行，再要求 `typeof item.model === "string" && item.model`。**坏行只跳过这一行，绝不连坐整份目录。**
+- 修复后探针：`A-null-item` → **`total=3 vendorRows=3 [vendor-a,vendor-b,vendor-c]`**；`B` 不变；`C`/`D` 非数组 → 空目录 → 合法兜底（不再是异常路径）；`E` 基线不变。
+- **更正 1.2.41**：该版本声称的 "#120 usageCache 只读不写" **不成立**。`git show --stat 38ab9b1` 显示该提交只改了 `CHANGELOG.md`/`package.json`/`scripts/check.mjs`，**零源码改动**；`usageCache.set` 本来就在 `index.mjs` L647（成功）与 L665（失败短缓存）两处，缓存一直在写。当时的"修复前探针数据"是误判产物，实测两次调用都正确保留了 windows。1.2.41 的实际有效内容仅为静态守卫补充。已在 KNOWN_ISSUES 追加更正说明（append-only，不删原块）。
+- 回归测试 109→110，静态守卫 108→111。
+- `node --test` 110/110、`check.mjs` 111/0、FFFD 扫描 0。
+
 ## 1.2.41
 
-第四十二轮 fresh-eyes 自检：发现并修复 usage 缓存只读不写的 1 项真 bug（#120）。
+第四十二轮自检：**未发现新 bug**；仅补充静态守卫。（本条原文声称修复 #120，经第四十三轮核对为误判，已在 1.2.42 更正——`usageCache` 一直有写入点，该提交零源码改动。）
 
-- **#120 `usageCache` 只初始化、只读，从未写入 → 非鉴权失败时卡片额度被清空**：`index.mjs` 第 276 行 `const usageCache = globalThis[Symbol.for("magpie.kbot.usage")] ??= new Map()` 初始化了进程级缓存，但整个代码库里没有任何 `usageCache.set(...)` 调用。`usage` 的 catch 分支（处理网络抖动/上游 5xx 等非鉴权失败）试图从该缓存恢复上次的 `balance`/`windows`/`plan`，实测永远读到 `undefined` → 返回 `windows: []` → 卡片额度显示被清空。
-- 对比 `modelsCache`：有完整的 `get`（L280）+ `set`（L295/L304），工作正常。`usageCache` 只有 `get`，是遗漏。
-- 修复前探针（桩传输，首次成功 → 第二次模拟 500）：
-  - 首次：`balance=500 windows=1` ✓
-  - 第二次(500)：`balance=undefined windows=0 signIn=kept` ✗（windows 被清空）
-- 修复：在 `usage` 成功路径末尾加 `usageCache.set(uKey, { balance, windows, plan, at: Date.now() })`，与 `modelsCache` 同模式。catch 里改用 `usageCache.get(key)`（去掉多余的 `globalThis[Symbol.for(...)]` 二次查找）。
-- 修复后探针：第二次(500) → `balance=500 windows=1 signIn=kept ttl=5000` ✓，卡片保留上次成功的额度信息。
-- 顺带复核：`refresh` 路径（无 userDataDir 返回 undefined）、loader 未登录 401、chat 流式/非流式 abort→499、`filterMessages`/`buildChatBody` 已在多轮验证。
-- 回归测试 109→110，静态守卫 106→108。
-- `node --test` 110/110、`check.mjs` 108/0、FFFD 扫描 0。
-
+- 实际有效改动：`scripts/check.mjs` 增加 2 条守卫，校验额度缓存的进程级共享结构（`globalThis[Symbol.for("magpie.kbot.usage")]` → `sharedUsage.cache`），防 GUI 与网关两实例各打一次额度接口。
+- 复核无缺口：`refresh`（无 `userDataDir` 返回 undefined）、loader 未登录 401、chat 流式/非流式 abort→499、messages 边界校验。
+- `node --test` 109/109、`check.mjs` 108/0、FFFD 扫描 0。
 ## 1.2.40
 
 第四十一轮 fresh-eyes 自检：发现并修复额度重置时间单位不归一的 1 项真 bug（#119）。
