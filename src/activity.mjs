@@ -57,7 +57,9 @@ export function todayClaimEvidence(data, now = Date.now()) {
   for (const key of explicitKeys) {
     const value = data[key]
     if (value === true || num(value) > 0) {
-      return { source: `field:${key}`, credit: num(value) || 1 }
+      // BUG #79：布尔 true 只证明「已领」，不证明点数——绝不编造 credit=1（Number(true)===1 陷阱）。
+      const credit = value === true ? 0 : num(value)
+      return { source: `field:${key}`, credit }
     }
   }
   // 流水：兼容常见的流水字段名与入账事件名
@@ -86,8 +88,11 @@ export function todayClaimEvidence(data, now = Date.now()) {
       if (!stamp.startsWith(day)) continue
       const title = String(row.title ?? row.event ?? row.eventName ?? row.name ?? row.reason ?? "")
       const delta = num(row.pointDelta ?? row.points ?? row.amount ?? row.total_amount ?? row.value)
-      const isGrant = /签到|每日|登录|赠送|领取|sign.?in|daily|check.?in|grant/i.test(title)
-        || String(row.entryType ?? row.type ?? "").toUpperCase() === "GRANT"
+      // BUG #80：月度发放/购买/充值入账不是签到实证——entryType=GRANT 单独不够，
+      // 必须标题命中签到/每日/赠送语义且排除非签到来源，否则把月赠 2000 当「今日已签到」。
+      const excluded = /月度|每月|月赠|monthly|购买|充值|付费|purchase|paid|退款|refund/i.test(title)
+      const daily = /签到|每日|登录|赠送|领取|sign.?in|daily|check.?in/i.test(title)
+      const isGrant = daily && !excluded
       if (isGrant && delta > 0) { total += delta; hits += 1 }
     }
     if (hits > 0) return { source: "ledger", credit: total }
@@ -115,7 +120,9 @@ export function evaluateActivity(data, now = Date.now(), bill = null) {
   if (evidence) {
     return verdict("done", {
       credit: evidence.credit,
-      message: `今日已领取 ${evidence.credit} 积分（服务端流水实证：${evidence.source}）`,
+      message: evidence.credit > 0
+        ? `今日已领取 ${evidence.credit} 积分（服务端流水实证：${evidence.source}）`
+        : `今日已领取（服务端实证：${evidence.source}，服务端未报点数）`,
       evidence,
       until: nextBeijingMidnight(now),
     })
@@ -163,6 +170,8 @@ export async function checkinStatus(getAuth) {
 }
 
 /** 供 auth.action({id:"claim-gift"}) 调用：领取 AI 会员赠送（一次性活动，幂等）。 */
+// BUG #81：并发双击共享同一上游请求——服务端幂等不代表本地该重复 POST。
+const claimInflight = new Map()
 export async function claimGiftStatus(getAuth, { signal } = {}) {
   let auth
   try { auth = await getAuth() } catch { return { message: "未登录，请先在插件页登录" } }
@@ -171,18 +180,26 @@ export async function claimGiftStatus(getAuth, { signal } = {}) {
   let credential
   try { credential = JSON.parse(String(authKey)) } catch { return { message: "凭据格式异常，请重新登录" } }
   if (!credential?.utdId) return { message: "凭据缺少设备标识，请重新登录" }
-  try {
-    const r = await claimMemberGift(credential, { signal })
-    if (r.status === "CLAIMED") {
-      return { message: r.days > 0 ? `已领取 AI 会员赠送 ${r.days} 天` : "领取成功（服务端未报天数）" }
+  const claimKey = `${credential.utdId || ""}#${credential.userId || ""}`
+  if (claimInflight.has(claimKey)) return claimInflight.get(claimKey)
+  const task = (async () => {
+    try {
+      const r = await claimMemberGift(credential, { signal })
+      if (r.status === "CLAIMED") {
+        return { message: r.days > 0 ? `已领取 AI 会员赠送 ${r.days} 天` : "领取成功（服务端未报天数）" }
+      }
+      if (r.status === "ALREADY_CLAIMED") return { message: "该赠送已领取过（服务端：ALREADY_CLAIMED）" }
+      if (r.status === "NOT_STARTED") return { message: "活动尚未开始（服务端：NOT_STARTED）" }
+      if (r.status === "NOT_ELIGIBLE" || r.status === "NOT_MEMBER" || r.status === "NOT_PURCHASED_BEFORE_LAUNCH") {
+        return { message: `不符合领取条件（服务端：${r.status}${r.reason ? " · " + r.reason : ""}）` }
+      }
+      return { message: `服务端返回未知状态：${r.status || "(空)"}${r.reason ? " · " + r.reason : ""}` }
+    } catch (error) {
+      return { message: `领取失败：${String(error?.message || error)}` }
+    } finally {
+      claimInflight.delete(claimKey)
     }
-    if (r.status === "ALREADY_CLAIMED") return { message: "该赠送已领取过（服务端：ALREADY_CLAIMED）" }
-    if (r.status === "NOT_STARTED") return { message: "活动尚未开始（服务端：NOT_STARTED）" }
-    if (r.status === "NOT_ELIGIBLE" || r.status === "NOT_MEMBER" || r.status === "NOT_PURCHASED_BEFORE_LAUNCH") {
-      return { message: `不符合领取条件（服务端：${r.status}${r.reason ? " · " + r.reason : ""}）` }
-    }
-    return { message: `服务端返回未知状态：${r.status || "(空)"}${r.reason ? " · " + r.reason : ""}` }
-  } catch (error) {
-    return { message: `领取失败：${String(error?.message || error)}` }
-  }
+  })()
+  claimInflight.set(claimKey, task)
+  return task
 }

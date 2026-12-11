@@ -828,6 +828,32 @@ test("BUG-78: 卡片按钮 claim-gift 走 auth.action，usage 声明 actions", a
   })
 })
 
+test("BUG-81: 并发双击领取合并为一次上游 POST", async () => {
+  const original = globalThis.fetch
+  let posts = 0
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/gift/claim")) {
+      posts += 1
+      await new Promise((r) => setTimeout(r, 30))
+      return new Response(wsgEncrypt(JSON.stringify({ code: 2000000, data: { status: "CLAIMED", days: 7 } })), { status: 200 })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const [a, b] = await Promise.all([
+      plugin.auth.action(async () => AUTH, null, { id: "claim-gift" }),
+      plugin.auth.action(async () => AUTH, null, { id: "claim-gift" }),
+    ])
+    assert.equal(posts, 1, "并发双击应共享同一上游请求")
+    assert.match(a.message, /7 天/)
+    assert.equal(a.message, b.message)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
 test("BUG-78: checkin 组合 bill 实证——usage 无流水但 todayGifted>0 → done", async () => {
   const original = globalThis.fetch
   globalThis.fetch = async (input) => {

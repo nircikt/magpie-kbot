@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.2.7
+
+第八轮全面自检：3 项确认 bug（活动证据链），先复现后修复。
+
+- **布尔已领字段编造点数（BUG #79）**：`today_claimed:true` 被 `num(value)||1` 算成 credit=1，报「今日已领取 1 积分」——服务端只说已领、没报点数。现布尔 true → credit=0 + 文案「服务端未报点数」；数值字段才带真实点数（Number(true)===1 陷阱）。
+- **月度发放/购买入账误判签到（BUG #80）**：流水判定只要 entryType=GRANT 就算签到实证，月赠 2000 / 购买 500 当天入账会被报「今日已签到 2000/500 积分」。现必须标题命中签到/每日/赠送语义且排除月度/购买/充值/退款来源；entryType 单独不再作证。
+- **并发双击领取重复 POST（BUG #81）**：两次并发 action 打两次上游 claim。现按账号身份合并 inflight，双击共享同一请求（探针 posts 2→1）。
+- 活体复核：/1/right/bill 真实可读（snake_case：today_gifted/today_consumed/balance，已兼容）；当日 today_gifted=0 → checkin 如实 inactive。
+- **验证口径纠正**：此前 CHANGELOG/KNOWN_ISSUES 的 check「702/717」被仓库内 .activity-research 调研 scratch（220 个 chunk 文件）污染——check.mjs 按源码文件数产断言。scratch 删除后真实静态断言 **51/0**；测试 66→69 全绿。
+
 ## 1.2.6
 
 官网 220 个 chunk 全量查证后的活动能力落地（BUG #78）：
@@ -8,13 +18,13 @@
 - **会员赠送领取按钮**：新增卡片按钮「领取会员赠送」（usage.actions 声明 + auth.action 执行，magpie.cardActions=true）。走官网实证的 `POST /api/v1/activity/ai-member/gift/claim` PC wg 加密通道；只映射服务端状态：CLAIMED 带真实天数、ALREADY_CLAIMED 已领过、NOT_STARTED 未开始、NOT_ELIGIBLE/NOT_MEMBER/NOT_PURCHASED_BEFORE_LAUNCH 不符合条件；未知状态如实上报，不编造天数。
 - 活体实测：checkin → inactive（体验版当日无赠送，如实）；claim-gift → 服务端 `NOT_ELIGIBLE · NOT_MEMBER`（非会员不符合条件），鉴权与信封解析全链路通过。
 - 过验证调研结论存档：本渠道无人机验证拦截；若上游将来加阿里云验证码 2.0，候选方案与排序见 KNOWN_ISSUES #78 附调研（本地持久 CDP 扫掠为唯一已验证路线）。
-- 测试 61→66，check 717/0。
+- 测试 61→66，check 51/0（当时报 717 系 scratch 污染，见 1.2.7 口径纠正）。
 
 ## 1.2.5
 
 - **签到状态误报「需要验证码」（BUG #77）**：本渠道没有每日签到活动/领取端点，旧实现把「查不到今日入账」报成 `captcha`，宿主固定显示「需要验证码：请在它自己的 App 里签到」并挂一个点不动的「自动签到」按钮——既误导又像功能坏了。契约里 `captcha` 专指厂商要求人机验证。现改报 `inactive`（宿主显示「当前没有签到活动 · magpie 稍后再试」），文案说明积分按月自动发放与下次发放时间；不带 until，宿主当天稍后重试，流水一旦出现了今日入账立即升级 `done`。只认流水实证的原则不变。
 - 活体对照：修复前卡片「需要验证码…」→ 修复后真实凭据 checkin 返回 `inactive` + 当前积分 1806.32 + 下次月度发放 2027/1/2 08:00。
-- 测试 61/61（更新 2 例、补 done 的北京日切 until 断言），check 717/0。
+- 测试 61/61（更新 2 例、补 done 的北京日切 until 断言），check 51/0（当时报 717 系 scratch 污染，见 1.2.7 口径纠正）。
 
 ## 1.2.4
 

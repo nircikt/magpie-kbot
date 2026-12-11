@@ -72,6 +72,28 @@ test("BUG-4: 昨天的入账不算今天", () => {
   assert.equal(evaluateActivity(data, now).outcome, "inactive")
 })
 
+test("BUG-79: 布尔已领字段不编造点数——credit=0 且文案说明未报点数", () => {
+  const r = evaluateActivity({ today_claimed: true })
+  assert.equal(r.outcome, "done")
+  assert.equal(r.credit, 0, "布尔 true 只证明已领，不能编造 1 积分")
+  assert.match(r.message, /未报点数/)
+  const n = evaluateActivity({ today_claimed: 30 })
+  assert.equal(n.credit, 30, "数值字段才带真实点数")
+})
+
+test("BUG-80: 月度发放/购买入账不是签到实证——不报 done", () => {
+  const now = Date.parse("2026-12-11T12:00:00+08:00")
+  const monthly = { transactions: [{ occurredTime: "2026-12-11T08:00:00+08:00", title: "月度积分发放", entryType: "GRANT", pointDelta: 2000 }] }
+  const purchase = { transactions: [{ occurredTime: "2026-12-11T08:00:00+08:00", title: "购买积分", entryType: "GRANT", pointDelta: 500 }] }
+  assert.equal(todayClaimEvidence(monthly, now), null)
+  assert.equal(todayClaimEvidence(purchase, now), null)
+  assert.equal(evaluateActivity(monthly, now).outcome, "inactive")
+  assert.equal(evaluateActivity(purchase, now).outcome, "inactive")
+  // 每日赠送语义仍命中
+  const daily = { transactions: [{ occurredTime: "2026-12-11T08:00:00+08:00", title: "每日登录赠送", entryType: "GRANT", pointDelta: 30 }] }
+  assert.equal(todayClaimEvidence(daily, now)?.credit, 30)
+})
+
 test("BUG-78: /1/right/bill todayGifted>0 是当日已发放实证 → done 带真实积分", () => {
   const now = Date.parse("2026-12-11T12:00:00+08:00")
   const r = evaluateActivity({ current_credits: "1806" }, now, { todayGifted: 30, todayConsumed: 5 })
