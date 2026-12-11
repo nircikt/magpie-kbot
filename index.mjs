@@ -142,6 +142,14 @@ function modelMap(models) {
   return Object.fromEntries(modelRows(models).map((row) => [row.id, row]))
 }
 
+// BUG #104（契约 §P3.3 / battle-tested A3）：网关按错误体文案分类 429——
+// creditWords（余额|欠费|充值|credit|balance）+ brokeWords（余额不足|欠费|请充值|credits exhausted|insufficient balance/credit/fund）
+// 同时命中才判 failCredit 立即透传；否则 failRate 指数重试 again=1000/2000/4000 放大成 30–50s 挂死。
+// 「额度不足/积分不足/quota exceeded」等真实耗尽文案不在命中集，必须补进网关命中词（保留上游原文）。
+function insufficientMessage(message) {
+  return `账号余额不足（积分/额度已耗尽）：${message}`
+}
+
 function quotaWindows(data) {
   const windows = []
   // null/空串/undefined 一律视为「厂商没报」，不能 Number(null)=0 混进 used/resetsAt（契约 §P4.3）。
@@ -480,7 +488,7 @@ export async function KbotPlugin(_input, options) {
                 })
               } catch (error) {
                 if (abortController.signal.aborted) return errorResponse("客户端已取消", 499)
-                return errorResponse(error?.message || error, error?.status || 502, {
+                return errorResponse(error?.insufficient ? insufficientMessage(error?.message || error) : (error?.message || error), error?.status || 502, {
                   signIn: error?.signIn,
                   retryAfter: error?.retryAfter,
                   type: error?.insufficient ? "insufficient_quota" : undefined,
@@ -507,7 +515,7 @@ export async function KbotPlugin(_input, options) {
               })
             } catch (error) {
               if (abortController.signal.aborted) return errorResponse("客户端已取消", 499)
-              return errorResponse(error?.message || error, error?.status || 502, {
+              return errorResponse(error?.insufficient ? insufficientMessage(error?.message || error) : (error?.message || error), error?.status || 502, {
                 signIn: error?.signIn,
                 retryAfter: error?.retryAfter,
                 type: error?.insufficient ? "insufficient_quota" : undefined,
@@ -539,7 +547,7 @@ export async function KbotPlugin(_input, options) {
                   push(encodeDone())
                 } catch (error) {
                   // 流已开始，无法改状态码；用 SSE 错误帧明确告知，而不是伪装成正文。
-                  const notice = `[上游错误] ${String(error?.message || error)}`
+                  const notice = `[上游错误] ${error?.insufficient ? insufficientMessage(String(error?.message || error)) : String(error?.message || error)}`
                   push(`data: ${JSON.stringify({ error: { message: notice, type: "upstream_error" } })}\n\n`)
                   push(encodeDone())
                 } finally {
@@ -583,7 +591,14 @@ export async function KbotPlugin(_input, options) {
         const task = (async () => {
           try {
             const data = await readUsage(credential, { signal })
-            const value = { windows: quotaWindows(data), plan: planFromUsage(data), actions: CARD_ACTIONS }
+            // BUG #106（契约 §3.2 usage 字段全集）：user/balance 是卡片扩展字段——
+            // 昵称与当前积分原样上报，厂商没报就省略（绝不填 0，0 会被当已耗尽）。
+            const balance = Number(data?.current_credits)
+            const value = {
+              windows: quotaWindows(data), plan: planFromUsage(data), actions: CARD_ACTIONS,
+              ...(credential.nickname ? { user: credential.nickname } : {}),
+              ...(Number.isFinite(balance) ? { balance } : {}),
+            }
             usageCache.set(cacheKey, { at: Date.now(), value, ttl: USAGE_TTL })
             return value
           } catch (error) {
@@ -597,6 +612,8 @@ export async function KbotPlugin(_input, options) {
               error: String(error?.message || error),
               windows: hit?.value?.windows ?? [],
               ...(hit?.value?.plan ? { plan: hit.value.plan } : {}),
+              ...(hit?.value?.user ? { user: hit.value.user } : {}),
+              ...(Number.isFinite(hit?.value?.balance) ? { balance: hit.value.balance } : {}),
               signIn: expired ? "expired" : "kept",
               actions: CARD_ACTIONS,
             }

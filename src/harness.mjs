@@ -183,7 +183,28 @@ export function parseErrorPayload(text) {
   return null
 }
 
+// BUG #105（契约 §P3.5）：只读 GET 的连接层失败有界重试一次（250ms，仅 ENOTFOUND/ECONNREFUSED/ECONNRESET）。
+// POST/超时/取消/HTTP 错误绝不重试（重发 chat = 双倍计费）。
+const CONNECTION_RETRY_CODES = new Set(["ENOTFOUND", "ECONNREFUSED", "ECONNRESET"])
+const connectionCode = (error) => error?.code || error?.cause?.code || error?.cause?.cause?.code
+
+// BUG #107（契约 O9）：Retry-After 数字透传封顶 / HTTP-date 换算 clamp / 缺失非法回退默认；
+// 数字串不走 Date.parse（否则 "120" 会被当日期），宿主拿到超大秒数会挂死。
+const RETRY_AFTER_CAP = 600
+function parseRetryAfter(raw, fallback = 5) {
+  if (raw == null) return fallback
+  const text = String(raw).trim()
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    const n = Number(text)
+    return Number.isFinite(n) && n > 0 ? Math.min(n, RETRY_AFTER_CAP) : fallback
+  }
+  const ms = Date.parse(text)
+  if (!Number.isFinite(ms)) return fallback
+  return Math.max(0, Math.min(RETRY_AFTER_CAP, Math.ceil((ms - Date.now()) / 1000))) || fallback
+}
+
 export async function listModels(account) {
+  const attempt = async () => {
   const requestId = randomUUID()
   const request = signRequest({ method: "GET", path: HARNESS_MODELS_PATH, ut: account.utdId, bizId: BIZ_ID, reqId: requestId })
   const modelsController = new AbortController()
@@ -234,6 +255,14 @@ export async function listModels(account) {
     seen.add(item.model)
     return true
   })
+  }
+  try {
+    return await attempt()
+  } catch (error) {
+    if (!CONNECTION_RETRY_CODES.has(connectionCode(error))) throw error
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    return attempt()
+  }
 }
 
 /**
@@ -267,7 +296,7 @@ export async function openChatStream(account, { model, messages, extra = {}, sig
     // 429 带余额不足文案时标记出来，上层据此加 Retry-After 并阻止指数重试。
     if (response.status === 429) {
       err.status = 429
-      err.retryAfter = Number(response.headers.get("retry-after")) || 5
+      err.retryAfter = parseRetryAfter(response.headers.get("retry-after"))
       err.insufficient = isInsufficient(text)
     }
     throw err

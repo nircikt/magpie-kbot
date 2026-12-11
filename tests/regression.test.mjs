@@ -229,6 +229,95 @@ test("BUG-101: 并发领取首个调用方取消不污染第二个（独立重�
   assert.match(r2.message, /已领取 AI 会员赠送 30 天/)
 })
 
+test("BUG-104: 429 额度耗尽文案必须命中网关 failCredit（余额不足+creditWords），避免指数重试放大", async () => {
+  const MODELS = JSON.stringify({ success: true, data: { models: [{ model: "qwen3.8-flash", name: "默认" }] } })
+  const AUTH = { key: JSON.stringify({ nickname: "t", userId: "1", utdId: "axT79r104-" + Math.random().toString(36).slice(2), kpsWg: "k", signWg: "s", vcode: "v" }) }
+  for (const upstreamMsg of ["quota exceeded for this account", "额度不足", "积分不足", "insufficient credits"]) {
+    const orig = globalThis.fetch
+    globalThis.fetch = async (input) => {
+      const url = String(input?.url ?? input)
+      if (url.includes("/harness/models")) return new Response(MODELS, { status: 200, headers: { "content-type": "application/json" } })
+      return new Response(JSON.stringify({ error: { message: upstreamMsg } }), { status: 429, headers: { "content-type": "application/json", "retry-after": "5" } })
+    }
+    try {
+      const plugin = await KbotPlugin()
+      const loader = await plugin.auth.loader(async () => AUTH)
+      const res = await loader.fetch(new Request("http://localhost/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "qwen3.8-flash", messages: [{ role: "user", content: "hi" }] }) }))
+      assert.equal(res.status, 429)
+      const body = await res.json()
+      assert.equal(body.error?.type, "insufficient_quota")
+      const msg = body.error?.message ?? ""
+      assert.match(msg, /余额不足|欠费|请充值|credits exhausted|insufficient (balance|credit|fund)/, `brokeWords 命中：${upstreamMsg}`)
+      assert.match(msg, /余额|欠费|充值|credit|balance/, `creditWords 命中：${upstreamMsg}`)
+      assert.ok(msg.includes(upstreamMsg), "上游原文必须保留")
+      assert.equal(res.headers.get("retry-after"), "5")
+    } finally { globalThis.fetch = orig }
+  }
+})
+
+test("BUG-105: GET /models 连接层错误有界重试一次；HTTP 错误/超时不重试", async () => {
+  const MODELS = JSON.stringify({ success: true, data: { models: [{ model: "m1", name: "默认" }] } })
+  const acct = { nickname: "t", userId: "1", utdId: "axT79r105", kpsWg: "k", signWg: "s", vcode: "v" }
+  let calls = 0
+  const flaky = async () => {
+    calls += 1
+    if (calls === 1) { const e = new Error("read ECONNRESET"); e.code = "ECONNRESET"; throw e }
+    return new Response(MODELS, { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const rows = await listModels({ ...acct, fetcher: flaky })
+  assert.equal(rows.length, 1)
+  assert.equal(calls, 2, "连接层错误应重试一次")
+  let httpCalls = 0
+  const httpFail = async () => { httpCalls += 1; return new Response("denied", { status: 500 }) }
+  await assert.rejects(() => listModels({ ...acct, fetcher: httpFail }))
+  assert.equal(httpCalls, 1, "HTTP 错误绝不重试")
+})
+
+test("BUG-107: 429 Retry-After 数字透传封顶、HTTP-date 换算、非法回退默认", async () => {
+  const base = { nickname: "t", userId: "1", kpsWg: "k", signWg: "s", vcode: "v" }
+  const cases = [
+    ["120", (n) => n === 120],
+    ["9999999", (n) => n === 600],
+    ["Wed, 21 Oct 2099 07:28:00 GMT", (n) => n > 60 && n <= 600],
+    ["abc", (n) => n === 5],
+    ["0", (n) => n === 5],
+    [null, (n) => n === 5],
+  ]
+  for (const [raw, check] of cases) {
+    const acct = { ...base, utdId: "axT79r107-" + Math.random().toString(36).slice(2) }
+    const orig = globalThis.fetch
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "too many requests" } }), {
+      status: 429,
+      headers: { "content-type": "application/json", ...(raw === null ? {} : { "retry-after": raw }) },
+    })
+    try {
+      await assert.rejects(() => openChatStream(acct, { model: "m", messages: [{ role: "user", content: "hi" }] }), (e) => {
+        assert.ok(check(e.retryAfter), `retry-after=${raw} → ${e.retryAfter}`)
+        return true
+      })
+    } finally { globalThis.fetch = orig }
+  }
+})
+
+test("BUG-106: usage 卡片带 user/balance（契约 §3.2 扩展字段）", async () => {
+  const AUTH = { key: JSON.stringify({ nickname: "昵称甲", userId: "1", utdId: "axT79r106-" + Math.random().toString(36).slice(2), kpsWg: "k", signWg: "s", vcode: "v" }) }
+  const orig = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = String(input?.url ?? input)
+    if (url.includes("/1/right/credit/usage")) {
+      return new Response(JSON.stringify({ code: 2000000, data: { current_credits: 123, five_hours: { used: 10, limit: 540, remaining: 530, reset_at: Date.now() + 3600e3 } } }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return new Response("{}", { status: 404 })
+  }
+  try {
+    const plugin = await KbotPlugin()
+    const u = await plugin.auth.usage(async () => AUTH)
+    assert.equal(u.user, "昵称甲")
+    assert.equal(u.balance, 123)
+    assert.ok(u.windows.length >= 1)
+  } finally { globalThis.fetch = orig }
+})
+
 test("BUG-103: insufficient 必须搭配额度语义，权限/存储不足不误标 insufficient_quota", () => {
   for (const msg of ["余额不足", "积分不足", "额度不足", "次数不足", "insufficient credits", "insufficient quota", "quota exceeded", "out of balance", "Not enough tokens"]) {
     assert.equal(isInsufficient(msg), true, `应识别为额度不足：${msg}`)

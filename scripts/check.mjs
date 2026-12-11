@@ -101,6 +101,7 @@ const loginSrc = readSrc("src/login-page.mjs")
 const protocolSrc = readSrc("src/protocol.mjs")
 const activitySrc = readSrc("src/activity.mjs")
 const uopSrc = readSrc("src/uop.mjs")
+const indexSrc = readSrc("index.mjs")
 // BUG #93/#95：meta/错误体读取必须全部纳入 withTimeout（headers 后 body stall 不得挂死）。
 expect((harnessSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 5, "harness 全部 response.text() 有超时兜底（≥5 处）", "BUG #93/#95 回退：body stall 会挂死")
 expect((uopSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 1, "uop response.text() 有超时兜底", "BUG #93 回退")
@@ -117,6 +118,19 @@ expect(activitySrc.includes("cancelled: true"), "claim 取消结果打 cancelled
 expect(activitySrc.includes("!shared?.cancelled"), "claim 共享路径检测取消污染", "BUG #101 回退")
 // BUG #103：insufficient 不得裸匹配（权限/存储不足会误标余额耗尽）。
 expect(!/insufficient\|/.test(harnessSrc), "INSUFFICIENT_RE 无裸 insufficient 分支", "BUG #103 回退：权限不足被当额度不足")
+// BUG #104：429 额度耗尽必须补网关 failCredit 命中词（否则指数重试放大 30–50s）。
+expect(indexSrc.includes("insufficientMessage"), "index 有 insufficient 文案归一 helper", "BUG #104 回退：429 被网关指数重试")
+expect(indexSrc.includes("账号余额不足"), "insufficient 文案含余额不足命中词", "BUG #104 回退")
+// BUG #105：只读 GET 连接层错误有界重试一次；POST 绝不重试。
+expect(harnessSrc.includes("CONNECTION_RETRY_CODES"), "harness 有连接层重试白名单", "BUG #105 回退：ECONNRESET 即失败")
+const fnBody = (src, name) => { const i = src.indexOf(`export async function ${name}(`); if (i < 0) return ""; const j = src.indexOf("\nexport ", i + 10); return src.slice(i, j < 0 ? src.length : j) }
+expect(!fnBody(harnessSrc, "openChatStream").includes("CONNECTION_RETRY_CODES") && !fnBody(harnessSrc, "chat").includes("CONNECTION_RETRY_CODES"), "连接层重试不覆盖 chat POST", "双倍计费风险")
+// BUG #106：usage 卡片 user/balance 扩展字段。
+expect(indexSrc.includes("user: credential.nickname"), "usage 上报 user 昵称", "BUG #106 回退：卡片缺用户")
+expect(indexSrc.includes("Number.isFinite(balance) ? { balance }"), "usage 上报 balance（有限数才给）", "BUG #106 回退：卡片缺积分余额")
+// BUG #107：O9 Retry-After 数字封顶 / HTTP-date 换算 / 非法回退默认。
+expect(harnessSrc.includes("function parseRetryAfter(") && harnessSrc.includes("RETRY_AFTER_CAP"), "harness 有 O9 合规 Retry-After 解析", "BUG #107 回退：HTTP-date 变 5 秒或超大值挂死")
+expect(harnessSrc.includes("parseRetryAfter(response.headers.get(\"retry-after\"))"), "429 使用合规解析器", "BUG #107 回退")
 
 for (const check of checks) console.log(`${check.ok ? "✓" : "✗"} ${check.label}`)
 console.log(`\n通过 ${checks.filter((c) => c.ok).length} · 失败 ${failures.length}`)

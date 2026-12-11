@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.2.28
+
+第二十九轮：按 dsh-plugin-dev 契约全文 545 行 + battle-tested 68 项交付自检逐条对照审计，新发现并修复 4 项（#104–#107）；确认其余契约项均已覆盖。
+
+- **#104 429 failCredit 命中词**：网关按错误体文案分类 429，原「额度不足/积分不足/quota exceeded」不在 creditWords+brokeWords 命中集 → failRate 指数重试 1000/2000/4000ms。探针实证 `命中failCredit=false` → 修复后 `true`，保留上游原文并补「账号余额不足（积分/额度已耗尽）」前缀；流式错误帧同口径。
+- **#105 GET 连接层重试**：契约 §P3.5 要求只读 GET 连接层错误有界重试一次（250ms，仅 ENOTFOUND/ECONNREFUSED/ECONNRESET）。探针 `calls=1 即失败` → 修复后 `calls=2，OK rows=1`；POST/超时/HTTP 错误绝不重试，静态守卫防双倍计费。
+- **#106 usage 卡片 user/balance**：契约 §3.2 扩展字段未上报。探针 `user=undefined balance=undefined` → 修复后 `user="测试昵称" balance=123`；有限数才给，失败缓存保留旧值。
+- **#107 Retry-After O9 解析**：原 `Number(...)||5` 对 HTTP-date 变 5 秒、超大值不封顶。探针 5 例 1 BAD → 修复后 5/5 OK（数字封顶 600 / HTTP-date 换算 / 非法回退 5 / 数字串不走 Date.parse）。
+- 回归测试 89→93，静态守卫 61→69；`node --test` 93/93、`check.mjs` 69/0、FFFD 扫描 0。
+
 ## 1.2.27
 
 第二十八轮全面自检：首次 live 功能扫描（网关 7 项）+ 插件级映射探针，发现 1 项确认 bug（insufficient 裸词误分类）；README 思维链措辞据实修正。
