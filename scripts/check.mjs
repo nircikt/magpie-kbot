@@ -94,6 +94,28 @@ for (const file of sources) {
   }
 }
 
+// 回归类静态守卫：把历轮自检确认的 bug 类固化成不变量，防止无声回退。
+const readSrc = (rel) => { const p = join(ROOT, rel); return existsSync(p) ? readFileSync(p, "utf8") : "" }
+const harnessSrc = readSrc("src/harness.mjs")
+const loginSrc = readSrc("src/login-page.mjs")
+const protocolSrc = readSrc("src/protocol.mjs")
+const activitySrc = readSrc("src/activity.mjs")
+const uopSrc = readSrc("src/uop.mjs")
+// BUG #93/#95：meta/错误体读取必须全部纳入 withTimeout（headers 后 body stall 不得挂死）。
+expect((harnessSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 5, "harness 全部 response.text() 有超时兜底（≥5 处）", "BUG #93/#95 回退：body stall 会挂死")
+expect((uopSrc.match(/withTimeout\(response\.text\(\)/g) ?? []).length >= 1, "uop response.text() 有超时兜底", "BUG #93 回退")
+// BUG #97：非流式必须透传上游 finish_reason。
+expect(protocolSrc.includes("reasoning, finishReason)"), "jsonCompletion 接收 finishReason 参数", "BUG #97 回退：length 截断被改写成 stop")
+// BUG #98：登录页传输随实例，不得复活模块级 pageFetch。
+expect(!loginSrc.includes("let pageFetch"), "登录页无模块级 pageFetch", "BUG #98 回退：并发实例互相接管传输")
+expect(loginSrc.includes("qrToken(instanceFetch)"), "登录页 QR 走实例 fetcher", "BUG #98 回退")
+// BUG #100：鉴权文案分类必须锚定失败语境，裸"登录态"会误标肯定句。
+expect(harnessSrc.includes("登录态(已)?("), "AUTH_FAILURE_RE 的登录态分支锚定失败词", "BUG #100 回退：肯定句误标 expired")
+expect(!/\|登录态\|/.test(harnessSrc), "AUTH_FAILURE_RE 无裸登录态分支", "BUG #100 回退")
+// BUG #101：并发领取的取消必须打标，未取消的共享调用方独立重发。
+expect(activitySrc.includes("cancelled: true"), "claim 取消结果打 cancelled 标记", "BUG #101 回退：取消污染共享领取")
+expect(activitySrc.includes("!shared?.cancelled"), "claim 共享路径检测取消污染", "BUG #101 回退")
+
 for (const check of checks) console.log(`${check.ok ? "✓" : "✗"} ${check.label}`)
 console.log(`\n通过 ${checks.filter((c) => c.ok).length} · 失败 ${failures.length}`)
 if (failures.length) {

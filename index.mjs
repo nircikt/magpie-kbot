@@ -55,8 +55,9 @@ function credentialOf(auth, fetcher) {
     if (!parsed.utdId) return null
     // BUG #82：传输随实例——凭据携带本工厂注入的 fetcher，harness 按账号取用，跨实例不串扰。
     if (typeof fetcher === "function") parsed.fetcher = fetcher
-    // 扫码登录存的是 Wsg 密文（base64 串），本机导入存的是原始 utdid（axT79...）。
-    // 两种形态都能用，但缓存键要归一，避免同一账号两份模型缓存。
+    // BUG #102：扫码登录的 utdId 是 completeLogin 现造的新设备标识（wsgEncrypt(newUtdId())），
+    // 本机导入的是浏览器存储的原始 utdid——两者是不同设备身份，缓存键天然不同、各存一份是正确行为。
+    // 旧注释声称"缓存键要归一避免两份缓存"既未实现也不成立，已纠正（归一反而会串设备）。
     return parsed
   } catch { return null }
 }

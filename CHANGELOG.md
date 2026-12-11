@@ -1,5 +1,14 @@
 # 更新记录
 
+## 1.2.26
+
+第二十七轮全面自检：1 项确认缺陷（credentialOf 注释声称未实现且前提错误的"缓存键归一"），修正注释；并把历轮 bug 类固化为 9 条静态守卫（check 51→60），守卫灵敏度经破坏性副本实证。
+
+- **误导性注释（BUG #102）**：credentialOf 旧注释称"扫码密文与导入原始 utdid 缓存键要归一，避免同一账号两份缓存"——既未实现，前提也错：扫码登录的 utdId 是 completeLogin 现造的新设备标识（wsgEncrypt(newUtdId())），与浏览器存储的原始 utdid 是不同设备身份，各存一份缓存本就正确，归一反而串设备。注释已纠正为真实语义。
+- **静态守卫（防无声回退）**：check.mjs 新增 9 条——#93/#95 harness≥5 处 + uop≥1 处 response.text() 必须 withTimeout；#97 jsonCompletion 必须接收 finishReason；#98 登录页不得复活模块级 pageFetch、QR 必须走 instanceFetch；#100 AUTH_FAILURE_RE 登录态分支必须锚定失败词且无裸分支；#101 claim 取消必须打 cancelled 标记、共享路径必须检测污染。破坏性副本实证：还原裸"登录态"→ 2 项失败 exit 1。
+- 复审确认无缺陷：consumeChatStream（看门狗只由真实 data 帧续期、超时只 reject 不 cancel、取消优先保留已收数据、EOF 冲刷、drained 判定）、readUsage/readDailyBill/claimMemberGift（HTTP 失败带状态码、成功码白名单、WSG 解密回落）、quotaWindows（契约 line136：epoch<1e11 由宿主当秒解释，原样透传合规）、account.mjs（.log 优先+表回填、空值跳过）、protocol.mjs。
+- 测试 88/88，check 60/0。
+
 ## 1.2.25
 
 第二十六轮全面自检：1 项确认 bug（并发领取的取消污染，#69 同类在 claim 路径缺失），先复现后修复；usage 出口/活动判定全段复审无新缺陷。
