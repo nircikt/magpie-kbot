@@ -18,6 +18,10 @@ function latestField(text, name) {
   return last
 }
 
+function fieldsFrom(text) {
+  return Object.fromEntries(ACCOUNT_KEYS.map((key) => [key, latestField(text, key)]))
+}
+
 function accountFromStore(storeDir) {
   for (const entry of readdirSync(storeDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue
@@ -25,10 +29,23 @@ function accountFromStore(storeDir) {
     let files
     try { files = readdirSync(dir) } catch { continue }
     const logFile = files.filter((name) => /\.log$/.test(name)).sort().pop()
-    if (!logFile) continue
-    let text
-    try { text = readFileSync(join(dir, logFile), "utf8") } catch { continue }
-    const values = Object.fromEntries(ACCOUNT_KEYS.map((key) => [key, latestField(text, key)]))
+    let values = {}
+    if (logFile) {
+      try { values = fieldsFrom(readFileSync(join(dir, logFile), "utf8")) } catch {}
+    }
+    // BUG #96：LevelDB 压实后账号数据从 .log 迁到 .ldb/.sst；只读 .log 会在浏览器
+    // 久未写入时误报「没有登录账号」。缺失字段按表文件新→旧回填，.log 值优先（最新写入）。
+    const need = ["nickname", "uId", "utdId", "kps_wg", "sign_wg", "vcode"]
+    if (need.some((key) => !values[key])) {
+      const tables = files.filter((name) => /\.(ldb|sst)$/.test(name)).sort().reverse()
+      for (const name of tables) {
+        let text
+        try { text = readFileSync(join(dir, name), "utf8") } catch { continue }
+        const found = fieldsFrom(text)
+        for (const key of ACCOUNT_KEYS) if (!values[key] && found[key]) values[key] = found[key]
+        if (need.every((key) => values[key])) break
+      }
+    }
     if (values.nickname && values.uId && values.utdId) return values
   }
   return null

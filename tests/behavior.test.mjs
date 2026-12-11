@@ -1,12 +1,16 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import vm from "node:vm"
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
 import { KbotPlugin } from "../index.mjs"
 import { consumeChatStream, configureFetch } from "../src/harness.mjs"
 import { errorResponse, jsonCompletion } from "../src/protocol.mjs"
 import { uopAccessRequest } from "../src/uop.mjs"
 import { startLoginPage } from "../src/login-page.mjs"
 import { wsgEncrypt } from "../src/wsg.mjs"
+import { readAccount } from "../src/account.mjs"
 
 const CREDENTIAL = {
   nickname: "tester",
@@ -1066,5 +1070,28 @@ test("BUG-78: checkin 组合 bill 实证——usage 无流水但 todayGifted>0 �
     assert.equal(r.credit, 30)
   } finally {
     globalThis.fetch = original
+  }
+})
+
+test("BUG-96: LevelDB 压实后账号在 .ldb 也能导入；.log 新值优先于旧表", () => {
+  const root = mkdtempSync(join(tmpdir(), "kbot-bug96-"))
+  try {
+    const store = join(root, "Default", "Local Extension Settings", "extfixture")
+    mkdirSync(store, { recursive: true })
+    const account = { nickname: "夹具账号", uId: "10001", utdId: "axT79fixture", kps_wg: "kps-fixture", sign_wg: "sign-fixture", vcode: "1700000000000", service_ticket: "st-fixture" }
+    const json = JSON.stringify(account)
+    // 压实后：.log 只剩无关写入，账号全在 .ldb —— 修复前误报「没有登录账号」。
+    writeFileSync(join(store, "000003.log"), '{"unrelated":"noise"}')
+    writeFileSync(join(store, "000005.ldb"), "table-header " + json + " trailer")
+    const a = readAccount(root)
+    assert.equal(a.userId, "10001")
+    assert.equal(a.utdId, "axT79fixture")
+    assert.equal(a.kpsWg, "kps-fixture")
+    // .log 有新值时必须优先，不能被旧表覆盖。
+    writeFileSync(join(store, "000003.log"), json.replace("kps-fixture", "kps-NEW"))
+    writeFileSync(join(store, "000005.ldb"), "table-header " + json.replace("kps-fixture", "kps-OLD") + " trailer")
+    assert.equal(readAccount(root).kpsWg, "kps-NEW")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })
