@@ -1,5 +1,22 @@
 # 更新记录
 
+## 1.2.43
+
+第四十四轮：补齐**模型倍率**（用户报「模型没有倍率」），并顺手把 `free` 从写死改成按厂商文字判定。
+
+- **根因**：`modelRows` 只映射 `cost`，从不写 magpie 的 `rate` 字段。宿主只认 `rate`（字符串 `"xN"` → GUI `N×`），没有它模型列表就是一片空白倍率。实测 `plugin-providers.json` 修复前：kbot 7 行全部 `rate: 0 / rateWas: 0`（`0` 的语义是「没给」，不是免费）。
+- **倍率来源（同一份厂商目录 `/harness/models`，2026-12-24 实测 7 行）**：
+  - ① 厂商自己的倍率槽位 `coefficient`（实测当前 7 行全是空串，仍是第一优先级，将来厂商填了就以它为准，支持 `"0.5"` / `"x0.5"` / `"3.5x"` / `"2倍"` / 数字）；
+  - ② 价目表 `cost.input`（元/百万输入 tokens）——同机对照证明这就是这些聚合站的倍率口径：**GLM-5.3 = 8、Kimi-K2.7-Code = 6.5、Qwen3.8-Max = 12**，与 loomy / xiaoyiwork 两家插件报给宿主的 `rate` 逐条一致；
+  - ③ 两者都没有 → **不写 `rate` 键**。绝不写 `0`（宿主当「没给」，掩盖缺失），也绝不拿 `1` 顶上（伪造）。
+- 修复后实测（真实账号 live 目录，`fellBack=false`）：
+  `qwen3.8-flash x0.8 / qwen3.8-max x12.0 / deepseek-v4-pro x12.0 / deepseek-v4.1-flash-1017 x12.0 / glm-5.3 x8.0 / kimi-k2.7-code x6.5 / MiniMax-M2.5 x2.1`。
+- **兜底目录同步带价目表**：`FALLBACK_MODELS` 补上实测 `cost`，live 失败/未登录时 7 行兜底同样有倍率（之前是整片空白）。兜底仍带 `fellBack` 标记，宿主会继续重试，不会当权威价格。
+- **促销标签**：`tag` 搬厂商 `discountLabel`（其次 `tag`）原文，折行压成单空格并截断 16 字符（契约 §P4.2 上限），不自己造句。当前目录两者皆空，所以没有 tag。
+- **`free` 不再写死 false**：改为 `freeOf(item)`——只有厂商自己写的「免费」（`discountLabel` / `tag` / `name`）才进免费档。battle-tested 实证 `rate=0` 的 51 条里只有 13 条真 free，所以**绝不从 rate 反推**；价目表为 0（= 没报价）也不算免费。
+- 顺带把纯函数挂到 `_internal`（`modelRows`/`rateOf`/`rateValue`/`tagOf`）供测试与自检直取，不新增任何 tool / MCP 面。
+- 回归测试 110→117（新增 `tests/model-rate.test.mjs` 7 条），静态守卫 111→128。`node --test` 117/117、`check.mjs` 128/0。
+
 ## 1.2.42
 
 第四十三轮自检：修复模型目录形状未守卫的 1 项真 bug（#121），并**更正 1.2.41 的失实记录**。

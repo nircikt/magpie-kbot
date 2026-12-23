@@ -190,6 +190,20 @@ expect(harnessSrc.includes("export const TOTAL_MS"), "harness 导出总时长上
 expect(/consumeChatStream\(upstream[\s\S]{0,420}totalMs: TOTAL_MS/.test(indexSrc), "流式消费传入 totalMs 上限", "BUG #109 回退：滴流永不收口")
 expect(/totalMs: opts\.totalMs \|\| TOTAL_MS/.test(harnessSrc), "非流式 chat 传入 totalMs 上限", "BUG #109 回退")
 
+// 倍率（契约 §P4.2）：`rate` 必须是 `"xN"` 字符串，来源是厂商 coefficient 或价目表 cost.input；
+// 没证据就不写这个键 —— 写 0 会被宿主当「没给」，写 1 是伪造。
+expect(/const rateText = \(n\) =>/.test(indexSrc) && /return `x\$\{/.test(indexSrc), "倍率格式化助手存在（xN 字符串）", "rate 写数字/裸值会被宿主丢掉")
+expect(/function rateValue\(raw\)/.test(indexSrc), "coefficient 解析助手存在", "厂商倍率槽位被忽略")
+expect(/function rateOf\(item\)/.test(indexSrc), "倍率来源优先级助手存在", "没有倍率推导路径")
+expect(/const quoted = rateValue\(item\?\.coefficient\)/.test(indexSrc), "coefficient 优先于价目表", "厂商倍率被价目表覆盖")
+expect(/const price = toNum\(item\?\.cost\?\.input\)/.test(indexSrc), "价目表走 toNum（null/空串是没报不是 0）", "#114 口径回退")
+expect(/\.\.\.\(rate \? \{ rate \} : \{\}\)/.test(indexSrc), "只在有倍率时写 rate 键", "无证据时写了 rate:0")
+expect(!/[{,]\s*rate:\s*0\s*[,}]/.test(indexSrc), "不写 rate:0", "0 会被宿主当「没给」，且掩盖缺失")
+expect(!/free:\s*[^,\n]*rate/.test(indexSrc), "free 不由 rate 反推", "battle-tested：rate=0 ≠ 免费")
+expect(/free: freeOf\(item\)/.test(indexSrc), "free 走 freeOf（只认厂商「免费」文字）", "写死 false 会让真免费模型进不去免费档")
+expect(/const tag = tagOf\(item\)/.test(indexSrc) && /\.slice\(0, 16\)/.test(indexSrc), "促销标签截断到 16 字符", "§P4.2：tag 超过 16 字符会被丢弃")
+expect(/cost: \{ input: 0\.8, output: 2\.7/.test(indexSrc), "兜底目录带实测价目表", "live 失败时倍率全空白")
+
 for (const check of checks) console.log(`${check.ok ? "✓" : "✗"} ${check.label}`)
 console.log(`\n通过 ${checks.filter((c) => c.ok).length} · 失败 ${failures.length}`)
 if (failures.length) {

@@ -15,13 +15,15 @@ const LOGIN_URL = `${META.website.replace(/\/+$/, "")}/work`
 const FIRST_LINE = META.systemPrompt?.firstLine ?? ""
 
 const FALLBACK_MODELS = Object.freeze([
-  { model: "qwen3.8-flash", name: "Qwen3.8-Flash", contextWindow: 1000000, maxTokens: 128000 },
-  { model: "qwen3.8-max", name: "Qwen3.8-Max", contextWindow: 1000000, maxTokens: 128000 },
-  { model: "deepseek-v4-pro", name: "DeepSeek-V4-Pro", contextWindow: 1000000, maxTokens: 384000 },
-  { model: "deepseek-v4.1-flash-1017", name: "DeepSeek-v4.1-flash", contextWindow: 1000000, maxTokens: 384000 },
-  { model: "glm-5.3", name: "glm-5.3", contextWindow: 1048576, maxTokens: 131072 },
-  { model: "kimi-k2.7-code", name: "kimi-k2.7-code", contextWindow: 229376, maxTokens: 16384 },
-  { model: "MiniMax-M2.5", name: "MiniMax-M2.5", contextWindow: 196608, maxTokens: 32768 },
+  // 价目表（cost）为 2026-12-24 实测 `/harness/models` 的厂商原值，只用于倍率展示：
+  // live 目录一拿到就整行覆盖，兜底不会长期冒充权威价格（契约 §P4.1）。
+  { model: "qwen3.8-flash", name: "Qwen3.8-Flash", contextWindow: 1000000, maxTokens: 128000, cost: { input: 0.8, output: 2.7, cachedInput: 0.1 } },
+  { model: "qwen3.8-max", name: "Qwen3.8-Max", contextWindow: 1000000, maxTokens: 128000, cost: { input: 12, output: 36, cachedInput: 2.4 } },
+  { model: "deepseek-v4-pro", name: "DeepSeek-V4-Pro", contextWindow: 1000000, maxTokens: 384000, cost: { input: 12, output: 24, cachedInput: 1 } },
+  { model: "deepseek-v4.1-flash-1017", name: "DeepSeek-v4.1-flash", contextWindow: 1000000, maxTokens: 384000, cost: { input: 12, output: 24, cachedInput: 1 } },
+  { model: "glm-5.3", name: "glm-5.3", contextWindow: 1048576, maxTokens: 131072, cost: { input: 8, output: 28, cachedInput: 2 } },
+  { model: "kimi-k2.7-code", name: "kimi-k2.7-code", contextWindow: 229376, maxTokens: 16384, cost: { input: 6.5, output: 27, cachedInput: 1.3 } },
+  { model: "MiniMax-M2.5", name: "MiniMax-M2.5", contextWindow: 196608, maxTokens: 32768, cost: { input: 2.1, output: 8.4, cachedInput: 0.42 } },
 ])
 
 function pinFirstLine(text, firstLine) {
@@ -92,6 +94,64 @@ function fellBackRows(rows) {
   return copy
 }
 
+/**
+ * 倍率（契约 §P4.2 模型字段）：magpie 只认 `rate` 这个**字符串**字段
+ * （`"x0.5"` → GUI 显示 `0.5×`）。`rate: 0` 的语义是「没给倍率」——
+ * 既不是免费，也不能拿 0 冒充（省略才是诚实的未知）。
+ *
+ * 来源优先级（2026-12-24 实测 `/harness/models` 7 行）：
+ *   ① 厂商自己的倍率槽位 `coefficient`（实测当前 7 行全是空串）；
+ *   ② 价目表 `cost.input`（元/百万输入 tokens）。本机同机对照证明这就是这些
+ *      聚合站的「倍率」口径：GLM-5.3 = 8、Kimi-K2.7-Code = 6.5、Qwen3.8-Max = 12，
+ *      与 loomy / xiaoyiwork 两家插件报给 magpie 的 `rate` 数值逐条一致；
+ *   ③ 两者都没有 → 不写 `rate`（诚实未知，绝不填 0）。
+ */
+const rateText = (n) => {
+  const value = Math.round(n * 100) / 100
+  return `x${Number.isInteger(value) ? value.toFixed(1) : value}`
+}
+
+/** `"0.5"` / `"x0.5"` / `"0.5x"` / `"0.5倍"` / `0.5` → `"x0.5"`；0、空、非法一律 undefined。 */
+function rateValue(raw) {
+  if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? rateText(raw) : undefined
+  const text = String(raw ?? "").trim()
+  if (!text) return undefined
+  const matched = text.match(/^[x×]?\s*(\d+(?:\.\d+)?)\s*(?:[x×]|倍)?$/i)
+  if (!matched) return undefined
+  const value = Number(matched[1])
+  return Number.isFinite(value) && value > 0 ? rateText(value) : undefined
+}
+
+function rateOf(item) {
+  const quoted = rateValue(item?.coefficient)
+  if (quoted) return quoted
+  // 价目表缺失时的 toNum 守卫与 #114 同口径：null/空串是「没报」，不是 0。
+  const price = toNum(item?.cost?.input)
+  return Number.isFinite(price) && price > 0 ? rateText(price) : undefined
+}
+
+/**
+ * 模型选择器可见标签（契约 §P4.2：`tag` ≤16 字符纯文本）。
+ * 只搬厂商自己写的促销文案（`discountLabel` 优先，其次 `tag`），不自己造句。
+ */
+function tagOf(item) {
+  for (const raw of [item?.discountLabel, item?.tag]) {
+    const text = String(raw ?? "").replace(/\s+/g, " ").trim()
+    if (text) return text.slice(0, 16)
+  }
+  return undefined
+}
+
+/**
+ * `free` = 「不消耗本订阅的额度或积分」（契约 §P4.2），会被宿主的 Free first 路由优先派发，
+ * 所以**只能从厂商自己的文字判**，绝不从 `rate` 反推（battle-tested：rate=0 的 51 条里只有 13 条真 free）。
+ * 本渠道目前全是积分制模型，厂商没写「免费」就一律 false。
+ */
+function freeOf(item) {
+  const text = [item?.discountLabel, item?.tag, item?.name].map((value) => String(value ?? "")).join(" ")
+  return /免费/.test(text)
+}
+
 function modelRows(models) {
   const seen = new Set()
   const rows = []
@@ -103,6 +163,8 @@ function modelRows(models) {
     const efforts = Array.isArray(item.reasoningEffortList)
       ? [...new Set(item.reasoningEffortList.map((effort) => String(effort?.value ?? "").trim()).filter(Boolean))]
       : []
+    const rate = rateOf(item)
+    const tag = tagOf(item)
     rows.push({
       id,
       name,
@@ -124,8 +186,11 @@ function modelRows(models) {
         input: { ...TEXT_ONLY },
         output: { ...TEXT_ONLY },
       },
-      // 这些模型消耗订阅积分额度，不属于免费档。
-      free: false,
+      // 默认消耗订阅积分额度；只有厂商明写「免费」才进免费档（见 freeOf）。
+      free: freeOf(item),
+      // 倍率/促销标签：没有就不写键（`rate: 0` 会被宿主当「没给」，写 0 等于撒谎）。
+      ...(rate ? { rate } : {}),
+      ...(tag ? { tag } : {}),
       ...(efforts.length ? { variants: Object.fromEntries(efforts.map((effort) => [effort, {}])) } : {}),
       ...(item.contextWindow || item.maxTokens
         ? { limit: { ...(item.contextWindow ? { context: item.contextWindow } : {}), ...(item.maxTokens ? { output: item.maxTokens } : {}) } }
@@ -698,5 +763,8 @@ export async function KbotPlugin(_input, options) {
     },
 
     "chat.headers": async () => {},
+
+    // 纯函数视图（测试/自检用）：不挂任何 tool / MCP 能力。
+    _internal: { modelRows, modelMap, rateOf, rateValue, tagOf, FALLBACK_MODELS },
   }
 }
