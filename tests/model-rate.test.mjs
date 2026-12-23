@@ -131,3 +131,55 @@ test("free 只认厂商自己写的「免费」，不从 rate 反推", async () 
     assert.equal("rate" in map["m-zero"], false, "价目表为 0 时不写 rate")
   })
 })
+
+test("rateWas：折扣文案能唯一解出时才写原价倍率", async () => {
+  const { rateWasOf, discountFactor } = (await KbotPlugin())._internal
+  // 8 折：现价倍率 8 → 原价 10
+  assert.equal(discountFactor("限时8折"), 0.8)
+  assert.equal(rateWasOf({ discountLabel: "限时8折" }, "x8.0"), "x10.0")
+  assert.equal(discountFactor("8.5折"), 0.85)
+  assert.equal(discountFactor("30% off"), 0.7)
+  assert.equal(discountFactor("立减30%"), 0.7)
+  // 有歧义的一律不猜：裸百分比可能是「折扣率」也可能是「百分比折扣」
+  assert.equal(discountFactor("省30%"), undefined)
+  assert.equal(discountFactor("特价"), undefined)
+  assert.equal(rateWasOf({}, "x8.0"), undefined, "没有促销文案就不写 rateWas")
+  assert.equal(rateWasOf({ discountLabel: "限时8折" }, undefined), undefined, "没有现价倍率就没有原价倍率")
+})
+
+test("显式 0 倍：限免模型写 x0.0 并进免费档；价目表 0 仍不算", async () => {
+  const { rateOf, freeOf } = (await KbotPlugin())._internal
+  assert.equal(rateOf({ coefficient: 0 }), "x0.0")
+  assert.equal(rateOf({ coefficient: "0" }), "x0.0")
+  assert.equal(rateOf({ coefficient: "0.0" }), "x0.0")
+  assert.equal(freeOf({ coefficient: 0 }, "x0.0"), true, "显式 0 倍 = 不吃积分")
+  // 价目表 0 只代表「没报价」
+  assert.equal(rateOf({ coefficient: "", cost: { input: 0 } }), undefined)
+  assert.equal(freeOf({ cost: { input: 0 } }, undefined), false, "没报价 ≠ 免费")
+  // 空串/null 是「没给」，不是 0 倍
+  assert.equal(rateOf({ coefficient: "" }), undefined)
+  assert.equal(rateOf({ coefficient: null }), undefined)
+})
+
+test("目录行同时带 rate 与 rateWas（打折时两个数都看得到）", async () => {
+  await withCatalog([
+    { model: "m-promo", name: "M Promo", discountLabel: "限时8折", cost: { input: 8, output: 28 }, contextWindow: 1000, maxTokens: 100 },
+  ], async () => {
+    const plugin = await KbotPlugin()
+    const map = await plugin.provider.models({}, { auth: freshAuth() })
+    assert.equal(map["m-promo"].rate, "x8.0")
+    assert.equal(map["m-promo"].rateWas, "x10.0")
+    assert.equal(map["m-promo"].tag, "限时8折")
+  })
+})
+
+test("rate 不依赖 cost：厂商给了 coefficient 就算价目表缺失也有倍率（防宿主用模型库覆盖 cost）", async () => {
+  await withCatalog([
+    { model: "m-coef-only", name: "M Coef Only", coefficient: "2", contextWindow: 1000, maxTokens: 100 },
+  ], async () => {
+    const plugin = await KbotPlugin()
+    const map = await plugin.provider.models({}, { auth: freshAuth() })
+    assert.equal(map["m-coef-only"].rate, "x2.0", "倍率必须来自插件自己的证据链，而不是被宿主按模型 id 套用的目录")
+    assert.equal("cost" in map["m-coef-only"], false, "厂商没给价目表就不写 cost")
+  })
+})

@@ -1,5 +1,42 @@
 # 更新记录
 
+## 1.3.0
+
+第四十六轮：把上一轮自检列出的 P1–P3 全部落地（并发闸门 / 折扣倍率 / 显式 0 倍 / 探测预算 / 拆模块 / 倍率快照 / 网关策略），并顺手把 `index.mjs` 从 771 行拆成「装配 + 六个单一职责模块」。
+
+### P1 修复
+
+- **P1-1 账号级并发闸门 + 429 冷却（新 `src/admission.mjs`）**
+  实测依据：体验版额度窗口 5h 540 / 周 1200 / 月 2000，而清单原 `maxConcurrency: 16` 是宿主放行上限、与额度无关；打满即自撞 429，网关再按文案判 `failRate` 指数重试 1000/2000/4000ms → 用户看到 30–50s 挂死。
+  现在：每账号同时最多 `min(4, 清单)` 个上游请求（`defaultAdmissionLimit`），多出来的排队（等待预算 120s，超时回 429 + `Retry-After`）；上游真回 429 时按 `Retry-After` 冻结该账号（封顶 600s，只延长不缩短），冷却期内**零上游调用**秒回 429。闸门状态挂 `globalThis`（GUI 与网关两个实例共享），`release` 幂等（重复归还不会把上限越放越大），流式请求的名额交给流自己释放（提前归还会让闸门形同虚设）。
+  **额度耗尽（`insufficient`）不冻结账号**：那是「钱花完」不是「打太快」，冻结只会把「余额不足」误报成「限流冷却」，这类错误交给宿主判 `failCredit`。
+  429 文案同时命中 rate/credit/broke 词并明说「非欠费」（battle-tested T20），避免被网关当限流指数重试。
+  清单并发 16 → **6**，与闸门 4 叠加后实际稳态 4。
+- **P1-2 折扣前倍率 `rateWas`**：`discountFactor()` 只认能唯一解出含义的写法（`8折` / `8.5折` / `30% off` / `立减30%`），裸 `省30%` 一律不猜。能解出时写 `rateWas = rate / factor`，解不出就省略——宁可少一个字段，不编一个「原价」。
+- **P1-3 显式 0 倍**：`explicitZero()` 区分「厂商给了 0 倍」（`coefficient: 0` / `"0"` / `"0.0"` → `rate: "x0.0"`）与「没给倍率」（空串/null → 不写）。价目表 `cost.input === 0` 仍只代表「没报价」，不写倍率、不算免费。
+- **P1-5 能力发现预算（`PROBE_MS = 2000`）**：`GET /v1/models` 先读缓存（实测命中 0–1ms），冷缓存最多等 2s，超时立刻回 7 个兜底模型（带 `fellBack` 标记）并让后台请求继续跑，不把 SDK 的探测挂在上游抖动上。实测目录本身 151ms（冷）/ 49–61ms（热），所以这只是防御性上限。
+
+### P2 重构与优化
+
+- **P2-6 拆模块**：`index.mjs`（装配）→ `src/loader.mjs`（路由/校验/透传/两条流分支，原来是 215 行单函数）、`src/quota.mjs`（三窗口 + 总额回退）、`src/usage-card.mjs`（卡片成功/失败值）、`src/prompt.mjs`（首行钉头）、`src/rate.mjs`（倍率全家）、`src/rate-watch.mjs`（快照）、`src/admission.mjs`、`src/util.mjs`（`toNum`/`epochMs`/`clampInt`/`positive`）、`src/gateway.mjs`（策略）。
+- **P2-7 定义顺序**：`toNum`/`epochMs` 上移到 `src/util.mjs`，不再出现「L126 的函数用 L222 的 const」。
+- **P2-8 `_internal` 补齐**：`rateOf/rateValue/rateWasOf/discountFactor/explicitZero/tagOf/freeOf/quotaWindows/planFromUsage/admission/lastRates/noteRates/rateChanges`（仍是纯函数与只读视图，**没有任何 tool / MCP 面**）。
+- **P2-9** 删掉空的 `chat.headers` 钩子（宿主会调但什么都不做）。
+- **P2-10 兜底与 live 的模型名对齐**：兜底 `qwen3.8-flash` 的厂商名改成 `默认`，落地同样是 `qwen3.8-flash（默认）`，live 抖动时选择器不再改名。
+- **P2-11 倍率快照（新 `src/rate-watch.mjs`）**：每次成功刷新目录都留一份 `id → rate`，与上一次比对，变化写日志（`模型倍率变化：glm-5.3: x8.0 → x0.5；…`）+ 存 `_internal.rateChanges(key)`；同价刷新静默，不制造噪音。
+
+### P3 产品面
+
+- **P3-12 `rate` 不依赖 `cost`**：新增测试断言「只有 `coefficient`、没有 `cost` 的行同样有倍率」——宿主出口会按模型 id 套 models.dev 目录覆盖 `cost`，倍率必须来自插件自己的证据链。
+- **P3-13 多账号权重路由（新 `src/gateway.mjs`，契约 §C）**：`magpie.gateway` 注册策略 `quota-first`——`resting`（冷却中）最后、`soon`（将满）次后、其余按宿主给的 `used` 升序、同分保持原序、权重高的优先。**不自己估算 `used`**（契约实测 256 次错排里 255 次源于 `used` 漏报），缺字段当 0 且不丢座位；文件无 I/O，符合 moejs 20ms 预算。不选该策略时行为与之前完全一致。
+- **P3-14 `free` 判据扩展**：厂商文字含「免费」**或**显式 0 倍 → `free: true`；价目表 0 / 没报价 → 仍 `false`。
+
+### 验证
+
+- 回归测试 118 → **144**（新增 `admission` 7 条、`loader-routes` 7 条、`gateway-strategy` 4 条、`rate-watch` 4 条、`model-rate` 再补 4 条），`node --test` **144/144**。
+- 静态守卫 123 → **167/0**（新增闸门幂等/冷封顶/不冻结欠费/流式名额归属、探测预算、策略无 I/O、快照进程级、显式 0 倍、`rateWas` 只在能解出时写等）。
+- 真实账号 live：7 行倍率 `0.8/12/12/12/8/6.5/2.1`、`rateWas` 无（厂商没打折）、`free=false`、`variants` 完整；`GET /v1/models` 1ms / 命中 0ms；非流式 chat 200（账号额度已耗尽，正文是厂商额度提示，非插件故障）；请求结束后 `admission.stats.active = 0`、`cooldownUntil = 0`、`rateChanges = []`。
+
 ## 1.2.44
 
 第四十五轮（倍率收尾后的架构自检）：补齐**兜底目录的能力面**——live 失败时模型不再「丢思考档」。

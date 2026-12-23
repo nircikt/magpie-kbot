@@ -54,7 +54,7 @@ test("清单首行未核实时不改写请求", async () => {
 })
 
 test("额度窗口的 amount 是已用量，used 是百分数", async () => {
-  const source = readFileSync(new URL("../index.mjs", import.meta.url), "utf8")
+  const source = readFileSync(new URL("../src/quota.mjs", import.meta.url), "utf8")
   assert.ok(source.includes("amount: used"))
   assert.ok(!source.includes("amount: remaining"))
   assert.ok(source.includes("Math.round((used / total) * 10000) / 100"))
