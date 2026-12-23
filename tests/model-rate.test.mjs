@@ -84,6 +84,18 @@ test("倍率：兜底目录同样带 rate（live 失败时 GUI 不空白）", as
   assert.equal(map["qwen3.8-flash"].rate, "x0.8")
 })
 
+test("兜底目录保留思考档与上下文（live 失败时能力面不缩水）", async () => {
+  const plugin = await KbotPlugin()
+  const map = await plugin.provider.models({}, { auth: null })
+  assert.deepEqual(Object.keys(map["glm-5.3"].variants), ["low", "high", "max"], "GLM-5.3 实测三档")
+  assert.deepEqual(Object.keys(map["qwen3.8-max"].variants), ["low", "medium", "xhigh"], "Qwen3.8-Max 实测三档")
+  assert.deepEqual(Object.keys(map["deepseek-v4-pro"].variants), ["high", "max"])
+  assert.equal(map["glm-5.3"].capabilities.reasoning, true, "deepThinking 必须带进兜底")
+  assert.equal("variants" in map["MiniMax-M2.5"], false, "厂商没给档位就不写 variants（不编造）")
+  assert.equal(map["glm-5.3"].limit.context, 1048576)
+  assert.equal(map["kimi-k2.7-code"].limit.output, 16384)
+})
+
 test("促销标签：只搬厂商文案，≤16 字符，不自己造句", async () => {
   const { tagOf } = (await KbotPlugin())._internal
   assert.equal(tagOf({ discountLabel: "限时8折", tag: "其他" }), "限时8折", "discountLabel 优先")

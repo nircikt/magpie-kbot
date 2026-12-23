@@ -15,15 +15,16 @@ const LOGIN_URL = `${META.website.replace(/\/+$/, "")}/work`
 const FIRST_LINE = META.systemPrompt?.firstLine ?? ""
 
 const FALLBACK_MODELS = Object.freeze([
-  // 价目表（cost）为 2026-12-24 实测 `/harness/models` 的厂商原值，只用于倍率展示：
-  // live 目录一拿到就整行覆盖，兜底不会长期冒充权威价格（契约 §P4.1）。
-  { model: "qwen3.8-flash", name: "Qwen3.8-Flash", contextWindow: 1000000, maxTokens: 128000, cost: { input: 0.8, output: 2.7, cachedInput: 0.1 } },
-  { model: "qwen3.8-max", name: "Qwen3.8-Max", contextWindow: 1000000, maxTokens: 128000, cost: { input: 12, output: 36, cachedInput: 2.4 } },
-  { model: "deepseek-v4-pro", name: "DeepSeek-V4-Pro", contextWindow: 1000000, maxTokens: 384000, cost: { input: 12, output: 24, cachedInput: 1 } },
-  { model: "deepseek-v4.1-flash-1017", name: "DeepSeek-v4.1-flash", contextWindow: 1000000, maxTokens: 384000, cost: { input: 12, output: 24, cachedInput: 1 } },
-  { model: "glm-5.3", name: "glm-5.3", contextWindow: 1048576, maxTokens: 131072, cost: { input: 8, output: 28, cachedInput: 2 } },
-  { model: "kimi-k2.7-code", name: "kimi-k2.7-code", contextWindow: 229376, maxTokens: 16384, cost: { input: 6.5, output: 27, cachedInput: 1.3 } },
-  { model: "MiniMax-M2.5", name: "MiniMax-M2.5", contextWindow: 196608, maxTokens: 32768, cost: { input: 2.1, output: 8.4, cachedInput: 0.42 } },
+  // 价目表（cost）、思考档（reasoningEffortList）、上下文上限都是 2026-12-24 实测
+  // `/harness/models` 的厂商原值：兜底只作展示，live 目录一拿到就整行覆盖（契约 §P4.1）。
+  // 思考档必须补齐——否则 live 失败时 7 个兜底模型全变「无思考档」，客户端选择器凭空少一档。
+  { model: "qwen3.8-flash", name: "Qwen3.8-Flash", contextWindow: 1000000, maxTokens: 128000, deepThinking: true, reasoningEffortList: [{ value: "low" }, { value: "medium" }, { value: "xhigh" }], cost: { input: 0.8, output: 2.7, cachedInput: 0.1 } },
+  { model: "qwen3.8-max", name: "Qwen3.8-Max", contextWindow: 1000000, maxTokens: 128000, deepThinking: true, reasoningEffortList: [{ value: "low" }, { value: "medium" }, { value: "xhigh" }], cost: { input: 12, output: 36, cachedInput: 2.4 } },
+  { model: "deepseek-v4-pro", name: "DeepSeek-V4-Pro", contextWindow: 1000000, maxTokens: 384000, deepThinking: true, reasoningEffortList: [{ value: "high" }, { value: "max" }], cost: { input: 12, output: 24, cachedInput: 1 } },
+  { model: "deepseek-v4.1-flash-1017", name: "DeepSeek-v4.1-flash", contextWindow: 1000000, maxTokens: 384000, deepThinking: true, reasoningEffortList: [{ value: "low" }, { value: "high" }, { value: "max" }], cost: { input: 12, output: 24, cachedInput: 1 } },
+  { model: "glm-5.3", name: "glm-5.3", contextWindow: 1048576, maxTokens: 131072, deepThinking: true, reasoningEffortList: [{ value: "low" }, { value: "high" }, { value: "max" }], cost: { input: 8, output: 28, cachedInput: 2 } },
+  { model: "kimi-k2.7-code", name: "kimi-k2.7-code", contextWindow: 229376, maxTokens: 16384, deepThinking: true, reasoningEffortList: [], cost: { input: 6.5, output: 27, cachedInput: 1.3 } },
+  { model: "MiniMax-M2.5", name: "MiniMax-M2.5", contextWindow: 196608, maxTokens: 32768, deepThinking: true, reasoningEffortList: [], cost: { input: 2.1, output: 8.4, cachedInput: 0.42 } },
 ])
 
 function pinFirstLine(text, firstLine) {

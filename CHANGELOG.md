@@ -1,5 +1,14 @@
 # 更新记录
 
+## 1.2.44
+
+第四十五轮（倍率收尾后的架构自检）：补齐**兜底目录的能力面**——live 失败时模型不再「丢思考档」。
+
+- **问题**：`FALLBACK_MODELS` 只有 `model/name/contextWindow/maxTokens`，没有 `deepThinking` 与 `reasoningEffortList`。走兜底时 `modelRows` 推不出思考档：`capabilities.reasoning` 变 false、`variants` 整块消失，客户端选择器里 GLM-5.3 / Qwen3.8-Max 等实测三档模型只剩一档，且 `enable_thinking` 透传也会被关掉（`reasoningCapable` 为此为 false）。
+- **修复**：按 2026-12-24 实测 `/harness/models` 原值补齐 `deepThinking: true` 与各模型 `reasoningEffortList`——qwen3.8-flash/max = low/medium/xhigh；deepseek-v4-pro = high/max；deepseek-v4.1-flash-1017 与 glm-5.3 = low/high/max；kimi-k2.7-code 与 MiniMax-M2.5 厂商没给档位，写空数组（不编造）。
+- 兜底行仍带 `fellBack` 标记，宿主继续重试；live 目录一到即整行覆盖。
+- 回归测试 117→118（新增「兜底目录保留思考档与上下文」1 条），静态守卫 122→123。`node --test` 118/118、`check.mjs` 123/0。
+
 ## 1.2.43
 
 第四十四轮：补齐**模型倍率**（用户报「模型没有倍率」），并顺手把 `free` 从写死改成按厂商文字判定。
@@ -15,7 +24,7 @@
 - **促销标签**：`tag` 搬厂商 `discountLabel`（其次 `tag`）原文，折行压成单空格并截断 16 字符（契约 §P4.2 上限），不自己造句。当前目录两者皆空，所以没有 tag。
 - **`free` 不再写死 false**：改为 `freeOf(item)`——只有厂商自己写的「免费」（`discountLabel` / `tag` / `name`）才进免费档。battle-tested 实证 `rate=0` 的 51 条里只有 13 条真 free，所以**绝不从 rate 反推**；价目表为 0（= 没报价）也不算免费。
 - 顺带把纯函数挂到 `_internal`（`modelRows`/`rateOf`/`rateValue`/`tagOf`）供测试与自检直取，不新增任何 tool / MCP 面。
-- 回归测试 110→117（新增 `tests/model-rate.test.mjs` 7 条），静态守卫 111→128。`node --test` 117/117、`check.mjs` 128/0。
+- 回归测试 110→117（新增 `tests/model-rate.test.mjs` 7 条），静态守卫 111→122。`node --test` 117/117、`check.mjs` 122/0。
 
 ## 1.2.42
 

@@ -203,6 +203,7 @@ expect(!/free:\s*[^,\n]*rate/.test(indexSrc), "free 不由 rate 反推", "battle
 expect(/free: freeOf\(item\)/.test(indexSrc), "free 走 freeOf（只认厂商「免费」文字）", "写死 false 会让真免费模型进不去免费档")
 expect(/const tag = tagOf\(item\)/.test(indexSrc) && /\.slice\(0, 16\)/.test(indexSrc), "促销标签截断到 16 字符", "§P4.2：tag 超过 16 字符会被丢弃")
 expect(/cost: \{ input: 0\.8, output: 2\.7/.test(indexSrc), "兜底目录带实测价目表", "live 失败时倍率全空白")
+expect(/reasoningEffortList: \[\{ value: "low" \}, \{ value: "medium" \}, \{ value: "xhigh" \}\]/.test(indexSrc), "兜底目录带实测思考档", "live 失败时模型选择器少一档")
 
 for (const check of checks) console.log(`${check.ok ? "✓" : "✗"} ${check.label}`)
 console.log(`\n通过 ${checks.filter((c) => c.ok).length} · 失败 ${failures.length}`)
