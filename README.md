@@ -6,7 +6,7 @@ Install (authoritative spec):
 
 ```
 powershell
-magpie plugin add github:nircikt/magpie-kbot#5950a7715ee4c007a1906821ac4861152af2608b
+magpie plugin add github:nircikt/magpie-kbot#dbbe3f348849cfb86450474b79c46727356c887a
 magpie provider on kbot
 ```
 
