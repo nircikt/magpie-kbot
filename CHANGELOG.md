@@ -28,7 +28,7 @@
 ### P3 产品面
 
 - **P3-12 `rate` 不依赖 `cost`**：新增测试断言「只有 `coefficient`、没有 `cost` 的行同样有倍率」——宿主出口会按模型 id 套 models.dev 目录覆盖 `cost`，倍率必须来自插件自己的证据链。
-- **P3-13 多账号权重路由（新 `src/gateway.mjs`，契约 §C）**：`magpie.gateway` 注册策略 `quota-first`——`resting`（冷却中）最后、`soon`（将满）次后、其余按宿主给的 `used` 升序、同分保持原序、权重高的优先。**不自己估算 `used`**（契约实测 256 次错排里 255 次源于 `used` 漏报），缺字段当 0 且不丢座位；文件无 I/O，符合 moejs 20ms 预算。不选该策略时行为与之前完全一致。
+- **P3-13 多账号权重路由（新 `src/gateway.mjs`，契约 §C）**：`magpie.gateway` 注册策略 `quota-first`（实测路由名 `magpie-kbot/quota-first`）——`resting`（冷却中）最后、`soon`（将满）次后、其余按宿主给的 `used` 升序、同分保持原序、权重高的优先。**不自己估算 `used`**（契约实测 256 次错排里 255 次源于 `used` 漏报），缺字段当 0 且不丢座位；文件无 I/O，符合 moejs 20ms 预算。不选该策略时行为与之前完全一致。
 - **P3-14 `free` 判据扩展**：厂商文字含「免费」**或**显式 0 倍 → `free: true`；价目表 0 / 没报价 → 仍 `false`。
 
 ### 验证
