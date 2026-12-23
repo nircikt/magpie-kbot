@@ -240,6 +240,22 @@ expect(/fellBackRows\(FALLBACK_MODELS\)/.test(indexSrc), "探测超时回兜底�
 // 倍率快照（P2）：进程级，用来回答「这次刷新变了什么」。
 expect(/Symbol\.for\("magpie\.kbot\.rateWatch"\)/.test(watchSrc), "倍率快照进程级共享", "两个实例各比各的，比不出变化")
 
+// 会话自愈（陷阱 #604）：落盘 wg 三元组会过期，用 ticket 现算一次重试即可续命；只对鉴权类、只重试一次。
+expect(/export function wgMint\(account\)/.test(harnessSrc), "wg 现算助手存在", "落盘三元组过期后只能让用户重登")
+expect(/async function withWgRetry\(account, run\)/.test(harnessSrc), "wg 过期自愈外壳存在", "过期即 403，目录/对话全断")
+expect((harnessSrc.match(/withWgRetry\(account,/g) ?? []).length >= 3, "目录/对话/额度都接自愈", "只修一条路径，另外两条仍 403")
+expect(/if \(account\.wgMinted\) return false/.test(harnessSrc), "自愈只做一次", "鉴权失败会无限重试")
+expect(/status !== 401 && status !== 403/.test(harnessSrc), "只对鉴权状态码自愈", "5xx/模型错误被重发，双重计费")
+expect(!/withWgRetry[\s\S]{0,200}CONNECTION_RETRY_CODES/.test(harnessSrc), "自愈不与连接层重试混用", "两套重试叠加放大请求")
+
+// 隐藏模型（陷阱 #604）：服务端存在但目录不列的三条；必须有实证、不编价目、可关。
+expect(/const HIDDEN_MODELS = Object\.freeze\(\[/.test(indexSrc), "隐藏模型清单存在", "隐藏通道白干")
+expect(/qwen3\.7-plus/.test(indexSrc) && /qwen3\.7-max/.test(indexSrc) && /deepseek-v4-flash-0731/.test(indexSrc), "三条实测存在的隐藏模型都在", "漏一条")
+expect(/mergeHiddenModels\(await listModels\(account\), hiddenModelsEnabled\)/.test(indexSrc), "目录成功后合并隐藏模型", "隐藏模型进不了宿主目录")
+expect(/if \(!rows\.length\) return rows/.test(indexSrc), "空目录不补位", "把上游失败伪装成成功目录")
+expect(!/model: "qwen3\.7-plus"[\s\S]{0,160}?cost:/.test(indexSrc), "隐藏模型不编造价目表", "无证据的 cost 会伪造倍率")
+expect(/hiddenModelsEnabled = options\?\.hiddenModels !== false/.test(indexSrc), "隐藏模型可关", "无法回滚到厂商目录")
+
 for (const check of checks) console.log(`${check.ok ? "✓" : "✗"} ${check.label}`)
 console.log(`\n通过 ${checks.filter((c) => c.ok).length} · 失败 ${failures.length}`)
 if (failures.length) {

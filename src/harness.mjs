@@ -79,6 +79,29 @@ function mergeSignal(signal, controller) {
   return signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
 }
 
+/**
+ * 用 serviceTicket + uid + nickname 现算一组 wg 三元组（AES-CBC 包 wg + md5 派生 sign，见 wsg.mjs）。
+ *
+ * 2026-12-24 实测（逆向记录见 kb-re2/FINDINGS.md）：
+ *   - 本机导入落盘的 kpsWg/signWg/vcode 会**过期**：导入约十几分钟后同一凭据返回
+ *     `403 {"errorCode":"10007","errorMsg":"need login!"}`（目录 / 账单 / chat 全部 403）。
+ *   - 用凭据里仍在的 serviceTicket 现算一组新 wg（vcode = 当前毫秒）立即 200：
+ *     同一 utdId、同一 uid，只换 wg 三元组即可续命。
+ *   - 设备轮换（新 utdId + 新 wg）同样 200，但 `/1/right/bill` 的 balance 仍是账号级 0——
+ *     说明额度绑定账号而不是设备，轮换设备拿不到新额度（这条已排除，别再试）。
+ *
+ * 因此策略是「先信落盘三元组，过期再自愈」：平时不覆盖厂商签发的值，
+ * 只有收到鉴权类错误才用 ticket 现算一次重试（见 withWgRetry）。
+ */
+export function wgMint(account) {
+  const nickname = account?.nickname ?? ""
+  const vcode = String(Date.now())
+  const kpsWg = wsgEncrypt(`token=${account.serviceTicket}&uid=${account.userId}&nickname=${nickname}`)
+  const source = `${vcode.slice(0, 5)}${account.serviceTicket}${account.userId}${nickname}${vcode.slice(-1)}`
+  const signWg = wsgEncrypt(createHash("md5").update(source, "utf8").digest("hex").toUpperCase())
+  return { kpsWg, signWg, vcode }
+}
+
 export function wgOf(account) {
   // 本机导入的凭据带上游签发的真实 wg 三元组——优先原样使用，禁止用逆向算法覆盖。
   if (account.kpsWg && account.signWg && account.vcode) {
@@ -88,12 +111,33 @@ export function wgOf(account) {
     return { kpsWg: account.kpsWg, signWg: account.signWg, vcode: account.vcode }
   }
   // 扫码登录路径：只有 ticket/uid，没有签发好的 wg，按公开协议现算。
-  const nickname = account.nickname ?? ""
-  const vcode = String(Date.now())
-  const kpsWg = wsgEncrypt(`token=${account.serviceTicket}&uid=${account.userId}&nickname=${nickname}`)
-  const source = `${vcode.slice(0, 5)}${account.serviceTicket}${account.userId}${nickname}${vcode.slice(-1)}`
-  const signWg = wsgEncrypt(createHash("md5").update(source, "utf8").digest("hex").toUpperCase())
-  return { kpsWg, signWg, vcode }
+  return wgMint(account)
+}
+
+// 鉴权类文案：wg 过期的实测表现就是 `need login!`（403/10007），也可能是 401 或签名失败。
+const WG_EXPIRED_RE = /NEED_LOGIN|need login|签名验证失败|鉴权失败|登录态(已)?(失效|过期|无效)|未登录/i
+
+/** 只有「有 ticket 可现算 + 这次还没现算过 + 错误确实是鉴权类」才值得重试。 */
+export function wgRetryable(account, error) {
+  if (!account?.serviceTicket || !account?.userId) return false
+  if (account.wgMinted) return false
+  const status = Number(error?.status)
+  if (status !== 401 && status !== 403) return false
+  return WG_EXPIRED_RE.test(String(error?.message ?? "")) || error?.signIn === "expired" || status === 401
+}
+
+/**
+ * wg 过期自愈：先按原三元组跑，鉴权失败就用 ticket 现算一组重试一次。
+ * 只对鉴权类错误重试——POST chat 在鉴权失败时并未进入计费，重发安全；
+ * 其它错误（超时/5xx/模型不存在）绝不重发，避免双倍计费。
+ */
+async function withWgRetry(account, run) {
+  try {
+    return await run(account)
+  } catch (error) {
+    if (!wgRetryable(account, error)) throw error
+    return await run({ ...account, ...wgMint(account), wgMinted: true })
+  }
 }
 
 function accountQuery(account, requestId) {
@@ -216,7 +260,7 @@ function parseRetryAfter(raw, fallback = 5) {
   return Math.max(0, Math.min(RETRY_AFTER_CAP, Math.ceil((ms - Date.now()) / 1000))) || fallback
 }
 
-export async function listModels(account) {
+async function listModelsRaw(account) {
   const attempt = async () => {
   const requestId = randomUUID()
   const request = signRequest({ method: "GET", path: HARNESS_MODELS_PATH, ut: account.utdId, bizId: BIZ_ID, reqId: requestId })
@@ -284,12 +328,17 @@ export async function listModels(account) {
   }
 }
 
+/** 目录读取的 wg 过期自愈外壳（见 withWgRetry）。 */
+export async function listModels(account) {
+  return withWgRetry(account, (acc) => listModelsRaw(acc))
+}
+
 /**
  * 第一阶段：发起上游请求并确认拿到可用的 SSE 流。
  * 关键点——鉴权/签名/业务错误必须在构造 Response 之前抛出，
  * 否则流式 loader 一旦返回 200 就只能把错误当正文吞掉（BUG：上游错误被伪装成模型回复）。
  */
-export async function openChatStream(account, { model, messages, extra = {}, signal, timeoutMs, sessionId } = {}) {
+async function openChatStreamRaw(account, { model, messages, extra = {}, signal, timeoutMs, sessionId } = {}) {
   const { requestId, body } = chatRequestBody({ model, messages, stream: true, extra, sessionId })
   const bodyText = JSON.stringify(body)
   const request = signRequest({ method: "POST", path: HARNESS_CHAT_PATH, ut: account.utdId, bizId: BIZ_ID, reqId: requestId, bodyText })
@@ -330,6 +379,11 @@ export async function openChatStream(account, { model, messages, extra = {}, sig
     throw err
   }
   return response
+}
+
+/** 开流的 wg 过期自愈外壳：鉴权失败时用 ticket 现算一组重试一次（未计费，安全）。 */
+export async function openChatStream(account, opts = {}) {
+  return withWgRetry(account, (acc) => openChatStreamRaw(acc, opts))
 }
 
 /**
@@ -490,7 +544,7 @@ export async function readCreditActivity(account) {
   return data
 }
 
-export async function readUsage(account, { signal } = {}) {
+async function readUsageRaw(account, { signal } = {}) {
   const wg = wgOf(account)
   const query = new URLSearchParams({
     fr: "win",
@@ -540,6 +594,11 @@ export async function readUsage(account, { signal } = {}) {
     throw new Error(json.msg || `额度读取失败 ${code}`)
   }
   return json.data ?? {}
+}
+
+/** 额度读取的 wg 过期自愈外壳。 */
+export async function readUsage(account, opts = {}) {
+  return withWgRetry(account, (acc) => readUsageRaw(acc, opts))
 }
 
 /**

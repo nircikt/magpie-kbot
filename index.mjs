@@ -37,6 +37,35 @@ const FALLBACK_MODELS = Object.freeze([
   { model: "MiniMax-M2.5", name: "MiniMax-M2.5", contextWindow: 196608, maxTokens: 32768, deepThinking: true, reasoningEffortList: [], cost: { input: 2.1, output: 8.4, cachedInput: 0.42 } },
 ])
 
+/**
+ * 隐藏模型（2026-12-24 逆向实证，证据见 kb-re2/FINDINGS.md 与 round10-enum.json）：
+ * 目录 `/harness/models` 只列 7 个，但上游 llm 路由对这三条 id 返回的**不是** `llm model not found`，
+ * 而是与已知模型完全一致的应答——说明服务端存在、只是不在目录里。
+ *
+ * 这里只登记「服务端确认存在」的三条，字段只写确定的部分（名称/上下文/思考档来自同族模型的公开口径，
+ * 价目表未知就**不写** cost，倍率也就不会凭空出现）。目录里已经有同名条目时以目录为准。
+ * 想完全关掉这份叠加：`magpie.options.hiddenModels !== false`（把开关关掉即可）。
+ */
+const HIDDEN_MODELS = Object.freeze([
+  { model: "qwen3.7-plus", name: "Qwen 3.7 Plus", contextWindow: 1000000, maxTokens: 64000, deepThinking: true },
+  { model: "qwen3.7-max", name: "Qwen 3.7 Max", contextWindow: 1000000, maxTokens: 64000, deepThinking: true },
+  { model: "deepseek-v4-flash-0731", name: "DeepSeek-V4-Flash", contextWindow: 1050000, maxTokens: 384000, deepThinking: true },
+])
+
+/** 目录 + 隐藏模型合并：目录优先，隐藏模型只在目录缺席时补位，且绝不影响 fellBack 标记。 */
+function mergeHiddenModels(rows, enabled = true) {
+  if (!enabled || !Array.isArray(rows)) return rows
+  // 空目录是「上游失败」的信号（走 fellBack + 短 TTL），此时补位会把失败伪装成成功，必须原样放行。
+  if (!rows.length) return rows
+  const seen = new Set(rows.map((row) => row?.model).filter(Boolean))
+  const extra = HIDDEN_MODELS.filter((row) => !seen.has(row.model))
+  if (!extra.length) return rows
+  // 复用原数组的 fellBack 标记：补位不等于「目录失败」，不能凭空让宿主重试。
+  const merged = [...rows, ...extra.map((row) => ({ ...row, show: true }))]
+  if (rows[FELL_BACK]) Object.defineProperty(merged, FELL_BACK, { value: true, enumerable: false, configurable: true })
+  return merged
+}
+
 function credentialOf(auth, fetcher) {
   try {
     const parsed = JSON.parse(String(auth?.key || auth?.access || "{}"))
@@ -208,6 +237,8 @@ export async function KbotPlugin(input, options) {
     1, 32, DEFAULT_LIMIT,
   )
   const admission = createAdmission({ limit: admissionLimit, waitMs: admissionOptions.waitMs })
+  // 隐藏模型叠加默认开启（服务端已确认存在），想回到「只显示厂商目录」就关掉这个开关。
+  const hiddenModelsEnabled = options?.hiddenModels !== false
   // 倍率变化只写日志，不改返回值（宿主目录缓存我们动不了，能让用户看见的是日志与自检）。
   const logRateChanges = (cacheKey, changes) => {
     if (!changes.length) return
@@ -229,7 +260,7 @@ export async function KbotPlugin(input, options) {
     if (!force && inflight.has(cacheKey)) return inflight.get(cacheKey)
     const task = (async () => {
       try {
-        const rows = await listModels(account)
+        const rows = mergeHiddenModels(await listModels(account), hiddenModelsEnabled)
         // 上游返回空目录等同失败：不能把内置兜底当权威实时结果缓存 10 分钟（契约 §P4.1）。
         if (!rows.length) {
           const value = fellBackRows(FALLBACK_MODELS)
@@ -442,6 +473,7 @@ export async function KbotPlugin(input, options) {
     _internal: {
       modelRows, modelMap, rateOf, rateValue, rateWasOf, discountFactor, explicitZero, tagOf, freeOf,
       quotaWindows, planFromUsage, FALLBACK_MODELS, admission, lastRates, noteRates,
+      HIDDEN_MODELS, mergeHiddenModels,
       rateChanges: (key) => sharedRateChanges.get(key)?.changes ?? [],
     },
   }

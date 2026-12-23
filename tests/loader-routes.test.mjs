@@ -51,7 +51,7 @@ const chatRequest = (path = "/v1/chat/completions", body = {}) => new Request(`h
 test("GET /models：给出 OpenAI 形状目录（SDK 能力发现不会 404）", async () => {
   const stub = stubUpstream()
   try {
-    const plugin = await KbotPlugin()
+    const plugin = await KbotPlugin({}, { hiddenModels: false })
     const loader = await plugin.auth.loader(async () => auth())
     const res = await loader.fetch("http://localhost/v1/models")
     assert.equal(res.status, 200)

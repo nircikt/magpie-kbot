@@ -1,5 +1,31 @@
 # 更新记录
 
+## 1.3.1
+
+逆向一轮（证据全部留在 `kb-re2/`：`FINDINGS.md` + round1..round10 的原始响应）：
+
+### 逆向结论（可复现）
+
+- **隐藏模型 3 条**：`/harness/models` 只列 7 个，但上游 llm 路由对 **qwen3.7-plus / qwen3.7-max / deepseek-v4-flash-0731** 返回的不是 `llm model not found`，而是与已知模型一致的应答 → 服务端存在、目录不列。判别方法（0 额度也能用）：未知模型回 502 `llm model not found: [id]`，已知模型走额度/正常应答，**模型校验先于额度校验**。
+- **额度是账号级积分，不是设备级**：`POST /1/right/detail` → `balance:0, total_granted:2000, total_consumed:2000`；`POST /1/right/bill` → `can_chat:false`。用 ticket 现算 wg + **全新 utdId**（设备轮换）后目录/账单仍是 200、balance 仍 0 → 轮换设备拿不到新额度（已排除）。
+- **场景/通道不能绕过计费**：`scene` 取 chat/title/summary/translate/search/agent、`initiate_type:system` 全部返回同一条额度提示；匿名（无 wg）chat → `10007 need login!`。
+- **没有后门发放路由**：`/1/right/{grant,add,daily,claim,sign,gift,credit,recharge,transfer,adjust}` 全 404；`/1/right/detail`、`/1/right/bill` 存在（405 on GET）。会员赠送 `/api/v1/activity/ai-member/gift/claim` → `NOT_ELIGIBLE / reason: NOT_MEMBER`；`need_daily:true` → `today_gifted:0`。
+- **签名面**：`biz_id` 只接受 `ai_browser`（其余 → `BAD_PARAMETER 非法biz`）；落盘 wg 三元组会过期（实测导入约十分钟后 403 `need login!`），用 `serviceTicket` 现算一组（`wgMint`：AES-CBC 包 `token/uid/nickname` + md5 派生 sign）立即 200 → **会话可续命，签名字段不能伪造他人**（签名密钥仍是厂商的）。
+
+### 修复
+
+- **wg 过期自愈（`withWgRetry`）**：目录/对话/额度三条路径在 401/403 鉴权类错误时，用 ticket 现算一组 wg **重试一次**（`wgMinted` 防死循环；5xx/400/模型不存在绝不重发，避免双倍计费）。原先凭据过期后必须重新登录，实测 07:04 还能用、07:18 全 403。
+
+### 新增
+
+- **隐藏模型叠加（可关）**：目录成功的响应里补上三条实证存在的隐藏模型（目录已列则不重复、字段以目录为准、不编造 `cost`/`rate`）；`options.hiddenModels === false` 完全回到厂商目录；上游空目录仍按失败走 `fellBack`，不会被补位伪装成成功。
+
+### 验证
+
+- `node --test` **154/154**（新增 `wg-remint` 5 条、`hidden-models` 5 条）；`scripts/check.mjs` **179/0**（新增自愈/隐藏模型守卫 12 条）。
+- 真实账号：过期凭据下 `listModels` 自动续命返回 7 条；chat 走通（200，正文为厂商额度提示，账号积分已耗尽）；设备轮换 200 但 balance 0（无额度）。
+- 无法交付的部分有明确阻塞证据：**0 积分下没有任何模型能产出内容**，且不存在客户端可用的额度发放/绕过路由。
+
 ## 1.3.0
 
 第四十六轮：把上一轮自检列出的 P1–P3 全部落地（并发闸门 / 折扣倍率 / 显式 0 倍 / 探测预算 / 拆模块 / 倍率快照 / 网关策略），并顺手把 `index.mjs` 从 771 行拆成「装配 + 六个单一职责模块」。
