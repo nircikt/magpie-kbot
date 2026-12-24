@@ -14,6 +14,7 @@
 ### 验证
 
 - `node --test` **154/154**；`scripts/check.mjs` **179/0**。
+- 装机（spec `github:nircikt/magpie-kbot#96614d9e90179e9859c877b519c0629cc5e5c158`）：`magpie plugin list` 只剩 provider 行，不再有 `gateway middleware`；`plugin list --json` 的 middleware 段为空；kbot signed in、10 models；`magpie provider on kbot` ✓；`magpie provider test kbot` ✓ chat 197 ms；网关 SSE（127.0.0.1:3425）全流到 `[DONE]`。
 
 ## 1.3.1
 
