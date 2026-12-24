@@ -14,6 +14,7 @@
 ### 验证
 
 - `node --test` **150/150**（154 − 4）；`scripts/check.mjs` **173/0**（179 − 3 条策略守卫 − `src/gateway.mjs` 的 3 条逐文件守卫）。
+- 装机（spec `github:nircikt/magpie-kbot#86c49fe2c165f588094aaa4b042450c131f39cd9`）：已装包 `version=1.3.3`、没有 `magpie.gateway`、`src/gateway.mjs` 与 `tests/gateway-strategy.test.mjs` 均不存在、包内 `.mjs` 对 `gateway`/`quota-first` 零命中；`plugin list --json` 的 middleware 段为空；kbot signed in、10 models；`magpie provider on kbot` ✓；`provider test kbot` ✓ chat 206 ms；网关 SSE（127.0.0.1:3425）全流到 `[DONE]`。
 
 ## 1.3.2
 
