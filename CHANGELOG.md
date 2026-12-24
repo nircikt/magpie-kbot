@@ -1,5 +1,20 @@
 # 更新记录
 
+## 1.3.3
+
+清掉 1.3.2 留下的死代码：网关策略模块、它的测试与自检守卫全部删除。
+
+### 变更
+
+- 删除 `src/gateway.mjs`：`quota-first` 策略自 1.3.2 起已不在清单里，宿主不再加载，留在树里只是死代码。
+- 删除 `tests/gateway-strategy.test.mjs`（4 条用例）。
+- `scripts/check.mjs`：去掉 `readSrc("src/gateway.mjs")` 与 3 条策略守卫（「网关策略导出存在」/「冷却·将满账号排最后」/「策略文件无 I/O」）。
+- 仓库里不再有任何 `gateway` / `quota-first` 代码引用（CHANGELOG 历史条目除外）。清单无 `magpie.gateway`，插件是纯 provider：provider id `kbot`、凭据、模型目录、并发闸门、额度卡片都不动。
+
+### 验证
+
+- `node --test` **150/150**（154 − 4）；`scripts/check.mjs` **173/0**（179 − 3 条策略守卫 − `src/gateway.mjs` 的 3 条逐文件守卫）。
+
 ## 1.3.2
 
 移除网关中间件注册，插件回到纯 provider。

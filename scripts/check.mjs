@@ -109,7 +109,6 @@ const quotaSrc = readSrc("src/quota.mjs")
 const usageCardSrc = readSrc("src/usage-card.mjs")
 const utilSrc = readSrc("src/util.mjs")
 const admissionSrc = readSrc("src/admission.mjs")
-const gatewaySrc = readSrc("src/gateway.mjs")
 const watchSrc = readSrc("src/rate-watch.mjs")
 // BUG #111：本机导入必须完整凭据优先，残缺目录不得遮蔽完整账号；无完整凭据时仍如实报错。
 expect(/if \(values\.kps_wg && values\.sign_wg && values\.vcode\) return values/.test(accountSrc), "账号选择完整凭据优先", "BUG #111 回退：残缺目录遮蔽完整账号")
@@ -227,11 +226,6 @@ expect(/ADMISSION_NOTICE/.test(loaderSrc) && /非欠费/.test(loaderSrc), "限�
 expect(!/handedToStream = true[\s\S]{0,200}releaseQuietly\(lease\)\s*\}\s*$/.test(loaderSrc) && /if \(!handedToStream\) releaseQuietly\(lease\)/.test(loaderSrc), "流式名额交给流释放", "流式请求提前归还名额，闸门失效")
 expect(/defaultAdmissionLimit/.test(admissionSrc), "闸门宽度不超过清单上限", "闸门比宿主放行上限还宽")
 expect(/maxConcurrency: 6|"maxConcurrency": 6/.test(readSrc("package.json")), "清单并发降到 6（实测额度窗口）", "16 并发在小额度账号上自撞 429")
-
-// 网关策略（P3）：只读宿主字段，稳定排序，绝不自己估算 used。
-expect(/export const strategies = \{/.test(gatewaySrc), "网关策略导出存在", "多账号没有权重路由")
-expect(/seat\.resting/.test(gatewaySrc) && /seat\.soon/.test(gatewaySrc), "冷却/将满账号排最后", "把请求派给刚冷却的账号")
-expect(!/fetch\(|require\(/.test(gatewaySrc), "策略文件无 I/O（moejs 约束）", "网关策略里做 I/O 会被 20ms 预算杀掉")
 
 // 目录探测（P1）：缓存优先 + 短预算，冷启动不把 SDK 探测卡在上游。
 expect(/const PROBE_MS = 2_000/.test(indexSrc) && /Promise\.race\(/.test(indexSrc), "能力发现走缓存优先 + 预算", "SDK 探测被上游抖动拖住")
