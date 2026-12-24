@@ -20,7 +20,7 @@ Model rates: every row carries magpie's `rate` (`"xN"` → `N×` in the picker),
 
 Concurrency: the plugin adds its own per-account gate on top of magpie's limit — 4 in flight by default (`min(4, magpie.maxConcurrency)`), the rest queue for up to 120s and then get a `429` with `Retry-After`. An upstream `429` freezes that account for the vendor's `Retry-After` (capped at 600s) and the plugin then answers `429` without touching the network; quota-exhausted errors are **not** frozen (they are the host's `failCredit` path, not a rate storm).
 
-Routing (multi-account): `src/gateway.mjs` registers the magpie gateway strategy `quota-first` (routing name `magpie-kbot/quota-first`, as `magpie plugin list` shows) — resting seats last, soon-exhausted next, the rest by the host's `used` ascending, stable on ties. It reads only host-provided fields (a wrong `used` estimate is the classic 255/256 misroute) and performs no I/O, per the moejs 20ms budget. Without selecting the strategy, routing is unchanged.
+Routing (multi-account): this plugin is a pure provider and registers no gateway middleware. `magpie.gateway` was removed from the manifest in 1.3.2, so magpie routes accounts in its own order (the same order the host used before, since the strategy was never selected). `src/gateway.mjs` — the former `quota-first` ordering (resting seats last, soon-exhausted next, the rest by the host's `used` ascending, stable on ties, no I/O) — stays in the tree for reference and is not loaded by the host; add `magpie.gateway` back to the manifest to re-enable it.
 
 `GET /v1/models` (SDK capability discovery) is cache-first; a cold cache waits at most 2s, then serves the 7-model fallback flagged `fellBack` while the fetch keeps running in the background.
 

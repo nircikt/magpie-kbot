@@ -1,5 +1,20 @@
 # 更新记录
 
+## 1.3.2
+
+移除网关中间件注册，插件回到纯 provider。
+
+### 变更
+
+- **`package.json` 删除 `magpie.gateway`**：宿主把任何声明 `magpie.gateway` 的插件都计入 gateway middleware，卡片因此多出「中间件」标签和 `路由: magpie-kbot/quota-first` 一行。本插件是反代 provider，不需要网关中间件面。
+- 改动前的宿主运行时证据：`magpie plugin list` 显示 `gateway middleware  routings magpie-kbot/quota-first`；`plugin list --json` 的 middleware 段为 `hooks: []`、`calls: 0`、`avgMicros: 0`、`failures: 0`——该策略从未被调用过一次；`~/.config/magpie` 全量配置里没有任何一处引用 `quota-first`，即没有任何路由在用它。
+- 多账号路由回到宿主原序（与「不选该策略」时的行为完全一致），反代链路无变化：provider id `kbot`、凭据、模型目录、并发闸门都不动。
+- `src/gateway.mjs` 与 `tests/gateway-strategy.test.mjs` 保留在仓库中（宿主不再加载），需要时把 `magpie.gateway` 加回清单即可重新启用。
+
+### 验证
+
+- `node --test` **154/154**；`scripts/check.mjs` **179/0**。
+
 ## 1.3.1
 
 逆向一轮（证据全部留在 `kb-re2/`：`FINDINGS.md` + round1..round10 的原始响应）：
